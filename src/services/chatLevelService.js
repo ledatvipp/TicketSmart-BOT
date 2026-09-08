@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { prisma } from '../lib/db.js';
 import { ValidationError, cleanBoolean, cleanDiscordId, cleanInteger, cleanString, parseJsonObject } from '../api/security/validation.js';
+import { chatLevelAheadWhere, chatLevelRankOrderBy } from './chatLevelRankPolicy.js';
 
 export const DEFAULT_CHAT_LEVEL_CONFIG = Object.freeze({
   version: 1,
@@ -31,6 +32,8 @@ const MAX_CONFIG_BYTES = 20_000;
 const DISCORD_ID = /^\d{15,22}$/;
 const MINECRAFT_SERVICE_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const MAX_REWARD_RETRY_SECONDS = 86_400;
+const PREPARED_RUNTIME_CONFIG = Symbol('preparedChatLevelRuntimeConfig');
+const profanityPatternCache = new WeakMap();
 // Discord dispatches message events concurrently. SQLite serializes writes, but an
 // absolute profile update still loses progress when two transactions read the same
 // profile first. Keep each guild/user award transition ordered in this bot process.
@@ -167,6 +170,24 @@ export function serializeChatLevelConfig(value) {
   return JSON.stringify(normalizeChatLevelConfig(value));
 }
 
+/**
+ * Produces an immutable config suitable for repeated message processing. The bot
+ * keeps its config response cached, so this avoids validation and regex setup on
+ * every chat message while direct service callers retain normal validation.
+ */
+export function prepareChatLevelRuntimeConfig(value) {
+  if (value?.[PREPARED_RUNTIME_CONFIG]) return value;
+  const config = normalizeChatLevelConfig(value);
+  Object.defineProperty(config, PREPARED_RUNTIME_CONFIG, { value: true });
+  for (const key of ['requiredVerifiedRoleIds', 'allowedChannelIds', 'profanityTerms', 'levelRoles', 'rewardMilestones', 'adminRoleIds']) {
+    for (const row of Array.isArray(config[key]) ? config[key] : []) {
+      if (row && typeof row === 'object') Object.freeze(row);
+    }
+    Object.freeze(config[key]);
+  }
+  return Object.freeze(config);
+}
+
 export function parseChatLevelConfig(value) {
   try { return normalizeChatLevelConfig(value); }
   catch (error) {
@@ -211,23 +232,29 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function containsConfiguredProfanity(content, terms) {
+function profanityPatterns(config) {
+  const cached = profanityPatternCache.get(config);
+  if (cached) return cached;
+  const patterns = config.profanityTerms.map((term) => {
+    const characters = [...normalizeChatContent(term).replace(/\s/g, '')];
+    return new RegExp(`(^|[^\\p{L}\\p{N}])${characters.map(escapeRegExp).join('[^\\p{L}\\p{N}]*')}(?=$|[^\\p{L}\\p{N}])`, 'u');
+  });
+  profanityPatternCache.set(config, patterns);
+  return patterns;
+}
+
+function containsConfiguredProfanity(content, config) {
   const comparableContent = String(content || '')
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/đ/g, 'd')
     .replace(/https?:\/\/\S+/g, ' ');
-  return terms.some((term) => {
-    const characters = [...normalizeChatContent(term).replace(/\s/g, '')];
-    if (!characters.length) return false;
-    const pattern = characters.map(escapeRegExp).join('[^\\p{L}\\p{N}]*');
-    return new RegExp(`(^|[^\\p{L}\\p{N}])${pattern}(?=$|[^\\p{L}\\p{N}])`, 'u').test(comparableContent);
-  });
+  return profanityPatterns(config).some((pattern) => pattern.test(comparableContent));
 }
 
 function experienceForChatMessage(config, content) {
-  const moderated = containsConfiguredProfanity(content, config.profanityTerms);
+  const moderated = containsConfiguredProfanity(content, config);
   return {
     moderated,
     experienceGained: moderated ? Math.floor(config.xpPerMessage * config.profanityXpMultiplier) : config.xpPerMessage,
@@ -287,7 +314,7 @@ function isUniqueError(error) {
  * a transaction; Discord announcements and role mutations deliberately happen later.
  */
 export async function awardChatMessage({ guildId, userId, messageId, channelId, content, memberRoleIds = [], config, now = new Date(), db = prisma }) {
-  const normalizedConfig = normalizeChatLevelConfig(config);
+  const normalizedConfig = config?.[PREPARED_RUNTIME_CONFIG] ? config : normalizeChatLevelConfig(config);
   const normalizedContent = normalizeChatContent(content);
   if (!normalizedConfig.enabled) return { awarded: false, reason: 'disabled' };
   if (!DISCORD_ID.test(String(guildId)) || !DISCORD_ID.test(String(userId)) || !DISCORD_ID.test(String(messageId))) {
@@ -396,7 +423,25 @@ export async function setChatLevel({ guildId, userId, level, config, now = new D
 }
 
 export async function getChatLeaderboard(guildId, limit = 10, db = prisma) {
-  return db.chatLevelProfile.findMany({ where: { guildId }, orderBy: [{ level: 'desc' }, { totalExperience: 'desc' }, { updatedAt: 'asc' }], take: Math.min(100, Math.max(1, limit)) });
+  return db.chatLevelProfile.findMany({
+    where: { guildId },
+    orderBy: chatLevelRankOrderBy(),
+    take: Math.min(100, Math.max(1, limit)),
+  });
+}
+
+/**
+ * Exact 1-based rank using the same deterministic ordering as the leaderboard.
+ * Passing an already loaded profile avoids a duplicate lookup for profile APIs.
+ */
+export async function getChatRankPosition(guildId, userId, db = prisma, loadedProfile = undefined) {
+  const profile = loadedProfile === undefined
+    ? await db.chatLevelProfile.findUnique({ where: { guildId_userId: { guildId, userId } } })
+    : loadedProfile;
+  if (!profile) return null;
+
+  const ahead = await db.chatLevelProfile.count({ where: chatLevelAheadWhere(guildId, profile) });
+  return ahead + 1;
 }
 
 function rewardRetryDelaySeconds(attemptCount, retryBaseSeconds, requestedSeconds = 0) {

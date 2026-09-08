@@ -11,6 +11,7 @@ import {
   buildChatLevelSetupStatus,
   normalizeChatLevelConfig,
   normalizeChatContent,
+  prepareChatLevelRuntimeConfig,
 } from '../src/services/chatLevelService.js';
 
 const GUILD = '123456789012345678';
@@ -72,6 +73,25 @@ test('level formula and normalized config use documented defaults', () => {
   assert.deepEqual(config.requiredVerifiedRoleIds, [ROLE]);
   assert.equal(config.similarityThreshold, 0.7);
   assert.equal(config.profanityXpMultiplier, 0.5);
+});
+
+test('prepared chat runtime config is immutable, reusable, and preserves XP scoring', async () => {
+  const source = {
+    enabled: true, allowedChannelIds: ['323456789012345678'], cooldownSeconds: 0,
+    profanityTerms: ['đm'], profanityXpMultiplier: 0.5,
+  };
+  const prepared = prepareChatLevelRuntimeConfig(source);
+  assert.equal(prepareChatLevelRuntimeConfig(prepared), prepared);
+  assert.ok(Object.isFrozen(prepared));
+  assert.ok(Object.isFrozen(prepared.profanityTerms));
+  source.profanityTerms.push('không được dùng');
+
+  const result = await awardChatMessage({
+    guildId: GUILD, userId: USER, messageId: '413456789012345678', channelId: '323456789012345678',
+    memberRoleIds: [ROLE], content: 'ĐM, nội dung này vẫn đủ dài để được tính điểm.', config: prepared, db: createAwardDb(),
+  });
+  assert.equal(result.experienceGained, 10);
+  assert.equal(result.moderated, true);
 });
 
 test('anti-farm cooldown/similarity and message idempotency do not award twice', async () => {

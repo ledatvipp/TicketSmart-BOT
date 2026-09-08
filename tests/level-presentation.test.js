@@ -8,7 +8,7 @@ import {
   cardAccent, cardProgress, createRankCardRenderer, escapeCardText, fetchCardAvatar,
   rankCardSvg, renderCardWorker, validateAvatarPng, validateAvatarUrl,
 } from '../src/bot/utils/rank-card.js';
-import { levelUpEmbed, profileEmbed, sendLevelPayload, withRankCard } from '../src/bot/ui/level-presentation.js';
+import { levelUpEmbed, profileEmbed, rewardGrantSummary, sendLevelPayload, withRankCard } from '../src/bot/ui/level-presentation.js';
 import { processChatLevelMessage } from '../src/bot/events/messageCreate.js';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aNXsAAAAASUVORK5CYII=', 'base64');
@@ -94,7 +94,7 @@ test('rank-card payload forwards arbitrary guild names unchanged in profile and 
       assert.equal(received.guildName, guildName);
       assert.equal(received.levelUp, levelUp);
       assert.equal(received.profile, profile);
-      assert.equal(payload.files[0].name, 'level-card.png');
+      assert.equal(payload.files[0].name, levelUp ? 'level-up-card.png' : 'level-card.png');
     }
   }
 });
@@ -129,21 +129,24 @@ test('voxel card keeps distinct ASCII modes, configurable accent and bounded tex
   assert.equal((rank.match(/<\w/g) || []).length, (basic.match(/<\w/g) || []).length, 'input length cannot create unbounded scenery geometry');
 });
 
-test('card atmosphere and five enchantment sparkles stay deterministic and input bounded', () => {
+test('card atmosphere and bounded sparkles stay deterministic and input bounded', () => {
   for (const levelUp of [false, true]) {
     const options = { username: user.username, guildName: 'IS7MC', profile, levelUp };
     const svg = rankCardSvg(options);
     assert.equal(svg, rankCardSvg(options), 'decorations must not depend on randomness or time');
-    const sparkleGroup = new RegExp(`<g opacity="${levelUp ? '\\.9' : '\\.35'}" shape-rendering="crispEdges">([\\s\\S]*?)</g>`);
+    const sparkleGroup = levelUp
+      ? /<g shape-rendering="crispEdges" opacity="\.9">([\s\S]*?)<\/g>/
+      : /<g opacity="\.35" shape-rendering="crispEdges">([\s\S]*?)<\/g>/;
     const sparkles = svg.match(sparkleGroup)?.[1];
     assert.ok(sparkles, 'bounded sparkle group is present');
-    assert.equal((sparkles.match(/<path /g) || []).length, 5);
-    assert.equal((sparkles.match(new RegExp(`fill="${levelUp ? '#e9c66a' : '#8eda8d'}"`, 'g')) || []).length, 5);
+    const expectedSparkles = levelUp ? 9 : 5;
+    assert.equal((sparkles.match(/<path /g) || []).length, expectedSparkles);
+    assert.equal((sparkles.match(new RegExp(`fill="${levelUp ? '#f2d36d' : '#8eda8d'}"`, 'g')) || []).length, expectedSparkles);
     const excessive = rankCardSvg({ ...options, username: 'W'.repeat(10000), guildName: 'Đặng '.repeat(10000), profile: { ...profile, level: Number.MAX_SAFE_INTEGER } });
     assert.equal(excessive.match(sparkleGroup)?.[1], sparkles, 'user input cannot add decorative work');
-    assert.match(svg, /<radialGradient id="aura"/);
-    assert.match(svg, /fill="url\(#badge\)"/);
-    assert.match(svg, /fill="url\(#panel\)"/);
+    assert.match(svg, levelUp ? /<radialGradient id="level-aura"/ : /<radialGradient id="aura"/);
+    assert.match(svg, levelUp ? /fill="url\(#level-gold\)"/ : /fill="url\(#badge\)"/);
+    assert.match(svg, levelUp ? /fill="url\(#level-panel\)"/ : /fill="url\(#panel\)"/);
     assert.doesNotMatch(svg, /<(?:filter|animate|animateTransform|foreignObject)\b/);
   }
 });
@@ -170,10 +173,10 @@ test('real worker creates rank and level-up PNGs and renders bundled Vietnamese 
   const options = { username: user.username, guildName: 'IS7MC', profile, position: 8 };
   const rank = await renderCardWorker(rankCardSvg(options));
   const level = await renderCardWorker(rankCardSvg({ ...options, levelUp: true }));
-  for (const png of [rank, level]) {
+  for (const [png, expectedHeight] of [[rank, 360], [level, 420]]) {
     const decoded = pngData(png);
     assert.equal(decoded.width, 1000);
-    assert.equal(decoded.height, 360);
+    assert.equal(decoded.height, expectedHeight);
     assert.ok(png.length > 10000, 'actual rendered image contains nontrivial content');
   }
   assert.notDeepEqual(rank, level);
@@ -191,9 +194,9 @@ test('real worker creates rank and level-up PNGs and renders bundled Vietnamese 
     'sample-custom-accent-card.png': await renderCardWorker(rankCardSvg({ ...options, accentColor: '#F97316' })),
     'sample-large-values-card.png': await renderCardWorker(rankCardSvg({ ...options, profile: { level: Number.MAX_SAFE_INTEGER, experience: Number.MAX_SAFE_INTEGER, experienceForNextLevel: Number.MAX_SAFE_INTEGER, totalExperience: Number.MAX_SAFE_INTEGER }, position: Number.MAX_SAFE_INTEGER })),
   };
-  for (const png of Object.values(variants)) {
+  for (const [name, png] of Object.entries(variants)) {
     assert.equal(pngData(png).width, 1000);
-    assert.equal(pngData(png).height, 360);
+    assert.equal(pngData(png).height, name === 'sample-level-up-card.png' ? 420 : 360);
   }
   assert.notDeepEqual(variants['sample-empty-xp-card.png'], variants['sample-full-xp-card.png']);
   assert.notDeepEqual(rank, variants['sample-custom-accent-card.png']);
@@ -365,7 +368,14 @@ test('ambiguous transport send failure is never retried', async () => {
 test('level-up embed reports queued reward truthfully', () => {
   const embed = levelUpEmbed(user, result, { accentColor: '#18BFA5' }).toJSON();
   assert.equal(embed.color, 0x18BFA5);
-  assert.match(embed.fields.find((field) => field.name === 'Phần thưởng Minecraft').value, /2 lượt quay.*hàng đợi/);
+  assert.match(embed.fields.find((field) => field.name.includes('Phần thưởng Minecraft')).value, /2 lượt quay.*hàng đợi/);
+});
+
+test('reward summaries use clear member language without internal state names', () => {
+  assert.equal(rewardGrantSummary({ status: 'COMPLETED' }), 'Đã trao thành công');
+  for (const status of ['PENDING', 'LEASED', 'DEFERRED', 'FAILED']) {
+    assert.doesNotMatch(rewardGrantSummary({ status }), new RegExp(status));
+  }
 });
 
 test('chat level processing skips bot and disabled awards and isolates XP exceptions', async () => {

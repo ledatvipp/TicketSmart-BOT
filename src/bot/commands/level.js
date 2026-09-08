@@ -1,7 +1,8 @@
 import { EmbedBuilder, MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
 import { addChatExperience, setChatLevel } from '../../services/chatLevelService.js';
 import { getChatLeaderboard, getChatLevelProfile, getChatRewardGrants, getConfig, retryChatRewardGrant } from '../utils/api.js';
-import { profileEmbed, quietMentions, sendLevelPayload, withRankCard } from '../ui/level-presentation.js';
+import { profileEmbed, quietMentions, rewardGrantSummary, sendLevelPayload, withRankCard } from '../ui/level-presentation.js';
+import { leaderboardEmbed } from './leaderboard.js';
 
 export const data = new SlashCommandBuilder()
   .setName('level')
@@ -16,7 +17,7 @@ export const data = new SlashCommandBuilder()
     .addIntegerOption((option) => option.setName('limit').setDescription('Số hạng (1-20)').setMinValue(1).setMaxValue(20)))
   .addSubcommand((subcommand) => subcommand
     .setName('rewards')
-    .setDescription('Xem reward Minecraft của bạn'))
+    .setDescription('Xem phần thưởng Minecraft của bạn'))
   .addSubcommandGroup((group) => group.setName('admin').setDescription('Quản trị Level Chat')
     .addSubcommand((subcommand) => subcommand.setName('add-xp').setDescription('Cộng EXP cho thành viên')
       .addUserOption((option) => option.setName('user').setDescription('Thành viên').setRequired(true))
@@ -26,8 +27,8 @@ export const data = new SlashCommandBuilder()
       .addIntegerOption((option) => option.setName('level').setDescription('Level mới').setRequired(true).setMinValue(0).setMaxValue(100_000)))
     .addSubcommand((subcommand) => subcommand.setName('sync-role').setDescription('Đồng bộ role level cao nhất')
       .addUserOption((option) => option.setName('user').setDescription('Thành viên (mặc định là bạn)')))
-    .addSubcommand((subcommand) => subcommand.setName('retry-reward').setDescription('Đưa reward bị defer về hàng đợi')
-      .addStringOption((option) => option.setName('grant-id').setDescription('Grant ID').setRequired(true))));
+    .addSubcommand((subcommand) => subcommand.setName('retry-reward').setDescription('Gửi lại phần thưởng Minecraft chưa hoàn tất')
+      .addStringOption((option) => option.setName('grant-id').setDescription('Mã phần thưởng').setRequired(true))));
 
 export function levelEmbed(user, profile) {
   return profileEmbed(user, profile);
@@ -39,14 +40,13 @@ export async function execute(interaction) {
   if (subcommand === 'top') {
     await interaction.deferReply();
     const rows = await getChatLeaderboard(interaction.options.getInteger('limit') || 10);
-    const lines = rows.map((row, index) => `**${index + 1}.** <@${row.userId}> — Level **${row.level}** • ${row.totalExperience} EXP`);
-    return interaction.editReply({ embeds: [new EmbedBuilder().setColor(0x57F287).setTitle('🏆 Chat Leaderboard').setDescription(lines.join('\n') || 'Chưa có hoạt động XP hợp lệ.').setTimestamp()], allowedMentions: quietMentions });
+    return interaction.editReply({ embeds: [leaderboardEmbed(rows)], allowedMentions: quietMentions });
   }
   if (subcommand === 'rewards') {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const grants = await getChatRewardGrants(interaction.user.id);
-    const lines = grants.map((grant) => `• Level **${grant.level}** — **${grant.spins}** spin(s): \`${grant.status}\``);
-    return interaction.editReply({ embeds: [new EmbedBuilder().setColor(0x5865F2).setTitle('🎁 Minecraft rewards').setDescription(lines.join('\n') || 'Bạn chưa có reward Minecraft nào.').setTimestamp()] });
+    const lines = grants.map((grant) => `• Cấp **${grant.level}** — **${grant.spins} lượt quay**\n  ${rewardGrantSummary(grant)}`);
+    return interaction.editReply({ embeds: [new EmbedBuilder().setColor(0x5865F2).setTitle('🎁 Phần thưởng Minecraft').setDescription(lines.join('\n') || 'Bạn chưa có phần thưởng Minecraft nào.').setFooter({ text: 'Phần thưởng được trao tự động khi máy chủ Minecraft sẵn sàng.' }).setTimestamp()] });
   }
   const user = interaction.options.getUser('user') || interaction.user;
   await interaction.deferReply();
@@ -67,14 +67,26 @@ function canManageLevels(member, config) {
   return Array.isArray(config.adminRoleIds) && config.adminRoleIds.some((roleId) => roles?.has(roleId));
 }
 
-async function syncHighestLevelRole(member, config) {
-  const profile = await getChatLevelProfile(member.id);
+async function syncHighestLevelRole(member, config, knownProfile = null) {
+  const profile = knownProfile || await getChatLevelProfile(member.id);
   const roles = [...(config.levelRoles || [])].sort((a, b) => a.minLevel - b.minLevel);
   const highest = roles.filter((row) => row.minLevel <= profile.level).at(-1);
   if (highest && !member.roles.cache.has(highest.roleId)) await member.roles.add(highest.roleId, 'Level Chat admin sync');
   const stale = roles.map((row) => row.roleId).filter((roleId) => roleId !== highest?.roleId && member.roles.cache.has(roleId));
   if (stale.length) await member.roles.remove(stale, 'Level Chat admin sync');
   return { profile, highest };
+}
+
+async function syncLevelRoleAfterAdminChange(guild, userId, config, profile) {
+  try {
+    const member = await guild.members.fetch(userId);
+    const { highest } = await syncHighestLevelRole(member, config, profile);
+    return highest ? ` Đã đồng bộ danh hiệu cấp: <@&${highest.roleId}>.` : ' Chưa có danh hiệu cấp phù hợp.';
+  } catch {
+    // The XP/level change is already durable. A member may have left the guild
+    // or Discord role hierarchy may block the optional synchronization.
+    return ' Cấp độ đã được lưu; danh hiệu Discord sẽ được kiểm tra lại sau.';
+  }
 }
 
 async function executeAdmin(interaction) {
@@ -90,23 +102,25 @@ async function executeAdmin(interaction) {
   if (subcommand === 'add-xp') {
     const user = interaction.options.getUser('user', true);
     const result = await addChatExperience({ guildId, userId: user.id, experience: interaction.options.getInteger('xp', true), config });
-    return interaction.editReply(`✅ Đã cộng **${result.gainedExperience} EXP** cho ${user}. Level hiện tại: **${result.profile.level}**.`);
+    const roleSync = await syncLevelRoleAfterAdminChange(interaction.guild, user.id, config, result.profile);
+    return interaction.editReply(`✅ Đã cộng **${result.gainedExperience} EXP** cho ${user}. Level hiện tại: **${result.profile.level}**.${roleSync}`);
   }
   if (subcommand === 'set-level') {
     const user = interaction.options.getUser('user', true);
     const result = await setChatLevel({ guildId, userId: user.id, level: interaction.options.getInteger('level', true), config });
-    return interaction.editReply(`✅ Đã đặt ${user} thành **Level ${result.profile.level}**.`);
+    const roleSync = await syncLevelRoleAfterAdminChange(interaction.guild, user.id, config, result.profile);
+    return interaction.editReply(`✅ Đã đặt ${user} thành **Level ${result.profile.level}**.${roleSync}`);
   }
   if (subcommand === 'sync-role') {
     const user = interaction.options.getUser('user') || interaction.user;
     const member = await interaction.guild.members.fetch(user.id);
     const result = await syncHighestLevelRole(member, config);
-    return interaction.editReply(`✅ Đã đồng bộ ${user}: ${result.highest ? `<@&${result.highest.roleId}>` : 'không có level role phù hợp'} (Level ${result.profile.level}).`);
+    return interaction.editReply(`✅ Đã đồng bộ ${user}: ${result.highest ? `<@&${result.highest.roleId}>` : 'chưa có danh hiệu cấp phù hợp'} (Cấp ${result.profile.level}).`);
   }
   if (subcommand === 'retry-reward') {
     const grantId = interaction.options.getString('grant-id', true);
     await retryChatRewardGrant(grantId);
-    return interaction.editReply(`✅ Reward \`${grantId}\` đã được đưa về hàng đợi.`);
+    return interaction.editReply('✅ Yêu cầu gửi lại phần thưởng đã được ghi nhận. Hệ thống sẽ xử lý trong thời gian sớm nhất.');
   }
   return interaction.editReply('❌ Subcommand không hợp lệ.');
 }

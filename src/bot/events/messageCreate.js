@@ -10,11 +10,11 @@ import logger from '../utils/logger.js';
 import { handleSmartMessage } from '../handlers/smartMessageHandler.js';
 import { handleTicketSmartMessage } from '../handlers/ticketSmartHandler.js';
 import { PermissionFlagsBits } from 'discord.js';
-import { awardChatMessage } from '../../services/chatLevelService.js';
+import { awardChatMessage, prepareChatLevelRuntimeConfig } from '../../services/chatLevelService.js';
 import * as levelCommand from '../commands/level.js';
 import * as rankCommand from '../commands/rank.js';
 import * as leaderboardCommand from '../commands/leaderboard.js';
-import { levelUpEmbed, sendLevelPayload, withRankCard } from '../ui/level-presentation.js';
+import { levelUpCardMeta, levelUpEmbed, sendLevelPayload, withRankCard } from '../ui/level-presentation.js';
 
 function collectMessageMedia(message) {
   const attachments = [...message.attachments.values()].map((a) => ({
@@ -45,6 +45,16 @@ function collectMessageMedia(message) {
 
 export const name = 'messageCreate';
 export const once = false;
+const preparedLevelConfigs = new WeakMap();
+
+function runtimeLevelConfig(config) {
+  if (!config || typeof config !== 'object') return prepareChatLevelRuntimeConfig(config);
+  const cached = preparedLevelConfigs.get(config);
+  if (cached) return cached;
+  const prepared = prepareChatLevelRuntimeConfig(config);
+  preparedLevelConfigs.set(config, prepared);
+  return prepared;
+}
 
 async function handleLevelPrefixCommand(message) {
   const [name, rawLimit] = String(message.content || '').trim().slice(1).split(/\s+/, 2);
@@ -85,7 +95,7 @@ async function announceLevelUp(message, config, result) {
     const imageEnabled = config.imageEnabled !== false && (!permissions || permissions.has(PermissionFlagsBits.AttachFiles));
     const embed = levelUpEmbed(message.author, result, config);
     const payload = await withRankCard(embed, message.author, result.profile, {
-      config: { ...config, imageEnabled }, guildName: message.guild.name, levelUp: true,
+      config: { ...config, imageEnabled }, guildName: message.guild.name, levelUp: true, levelUpMeta: levelUpCardMeta(result),
     });
     await sendLevelPayload((body) => channel.send(body), payload);
   } catch (error) {
@@ -98,17 +108,18 @@ export async function processChatLevelMessage(message, config, {
 } = {}) {
   if (message.author?.bot || !config?.enabled) return;
   try {
+    const preparedConfig = runtimeLevelConfig(config);
     const result = await award({
       guildId: message.guild.id, userId: message.author.id, messageId: message.id,
       channelId: message.channelId, content: message.content,
-      memberRoleIds: [...(message.member?.roles?.cache?.keys?.() || [])], config,
+      memberRoleIds: [...(message.member?.roles?.cache?.keys?.() || [])], config: preparedConfig,
     });
     if (result.awarded && result.crossedLevels.length) {
       // Discord side effects happen only after the durable XP/reward transaction.
       // One side-effect failure must not suppress the other or ticket logging.
       await Promise.allSettled([
-        Promise.resolve().then(() => syncRoles(message, config, result.profile)),
-        Promise.resolve().then(() => announce(message, config, result)),
+        Promise.resolve().then(() => syncRoles(message, preparedConfig, result.profile)),
+        Promise.resolve().then(() => announce(message, preparedConfig, result)),
       ]);
     }
   } catch (error) {

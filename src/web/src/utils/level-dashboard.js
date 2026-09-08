@@ -89,8 +89,15 @@ export function validateLevelConfig(value) {
 
 export function rewardState(item) {
   const raw = String(item?.status || '').toUpperCase();
-  const labels = { PENDING: 'Chờ xử lý', LEASED: 'Đang cấp', DEFERRED: 'Đã hoãn', COMPLETED: 'Đã hoàn tất', FAILED: 'Thất bại' };
-  return { raw, label: labels[raw] || raw || 'Không rõ', retryable: raw === 'DEFERRED' || raw === 'FAILED' };
+  const states = {
+    PENDING: { label: 'Sẵn sàng trao', detail: 'Sẽ được xử lý khi máy chủ Minecraft sẵn sàng.', tone: 'pending' },
+    LEASED: { label: 'Đang trao', detail: 'Phần thưởng đang được gửi tới máy chủ Minecraft.', tone: 'leased' },
+    DEFERRED: { label: 'Sẽ thử lại', detail: 'Hệ thống sẽ tự thử lại vào thời điểm phù hợp.', tone: 'deferred' },
+    COMPLETED: { label: 'Đã trao', detail: 'Phần thưởng đã được trao thành công.', tone: 'completed' },
+    FAILED: { label: 'Cần xử lý', detail: 'Bạn có thể gửi lại phần thưởng từ đây.', tone: 'failed' },
+  };
+  const state = states[raw] || { label: 'Đang cập nhật', detail: 'Trạng thái phần thưởng đang được cập nhật.', tone: 'pending' };
+  return { raw, ...state, retryable: raw === 'DEFERRED' || raw === 'FAILED' };
 }
 
 export function isLevelDraftDirty(config, baseline) {

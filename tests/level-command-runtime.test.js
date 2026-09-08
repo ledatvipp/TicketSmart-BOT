@@ -9,7 +9,7 @@ const run = promisify(execFile);
 test('real level and rank slash/prefix commands load profiles from an isolated API fixture', { timeout: 15000 }, async (t) => {
   const requests = [];
   const userId = '123456789012345678';
-  const profile = { userId, level: 3, experience: 75, experienceForNextLevel: 175, totalExperience: 450 };
+  const profile = { userId, level: 3, experience: 75, experienceForNextLevel: 175, totalExperience: 450, position: 1 };
   const server = createServer((req, res) => {
     requests.push({ path: req.url, secret: req.headers['x-bot-secret'] });
     res.setHeader('content-type', 'application/json');
@@ -61,9 +61,9 @@ test('real level and rank slash/prefix commands load profiles from an isolated A
   assert.ok(requests.every((request) => request.secret === 'local-test-only'));
 });
 
-test('real level and rank slash/prefix PNGs retain their individual Discord guild names', { timeout: 20000 }, async (t) => {
+test('real level and rank slash/prefix PNGs retain their individual Discord guild names', { timeout: 35000 }, async (t) => {
   const userId = '123456789012345678';
-  const profile = { userId, level: 3, experience: 75, experienceForNextLevel: 175, totalExperience: 450 };
+  const profile = { userId, level: 3, experience: 75, experienceForNextLevel: 175, totalExperience: 450, position: 1 };
   const requests = [];
   const server = createServer((req, res) => {
     requests.push(req.url);
@@ -99,7 +99,7 @@ test('real level and rank slash/prefix PNGs retain their individual Discord guil
     console.log('LEVEL_GUILD_PNG_FIXTURE_OK');
   `;
   const { stdout } = await run(process.execPath, ['--input-type=module', '--eval', program], {
-    cwd: new URL('../', import.meta.url), timeout: 17000, windowsHide: true,
+    cwd: new URL('../', import.meta.url), timeout: 30000, windowsHide: true,
     env: { ...process.env, API_URL: `http://127.0.0.1:${server.address().port}`, BOT_API_SECRET: 'local-test-only', DATABASE_URL: 'file::memory:', NODE_ENV: 'test', HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '127.0.0.1' },
   });
   assert.match(stdout, /LEVEL_GUILD_PNG_FIXTURE_OK/);

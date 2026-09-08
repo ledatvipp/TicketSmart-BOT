@@ -6,6 +6,7 @@ import {
   experienceForNextLevel,
   getChatLeaderboard,
   getChatLevelProfile,
+  getChatRankPosition,
   getChatLevelSetupStatus,
   leaseRewardGrants,
   retryRewardGrant,
@@ -15,23 +16,24 @@ function positiveInteger(value, fallback, max, label) {
   return cleanInteger(value === undefined ? fallback : value, { min: 1, max, fallback, field: label });
 }
 
-function profilePayload(profile) {
-  if (!profile) return { level: 0, experience: 0, totalExperience: 0, experienceForNextLevel: experienceForNextLevel(1), lastAwardedAt: null };
-  return { ...profile, experienceForNextLevel: experienceForNextLevel(profile.level + 1) };
+function profilePayload(profile, position = null) {
+  if (!profile) return { level: 0, experience: 0, totalExperience: 0, experienceForNextLevel: experienceForNextLevel(1), lastAwardedAt: null, position: null };
+  return { ...profile, experienceForNextLevel: experienceForNextLevel(profile.level + 1), position };
 }
 
 export async function getLeaderboard(req, res) {
   const guildId = cleanDiscordId(req.query.guildId || process.env.GUILD_ID, 'Guild ID');
   const limit = positiveInteger(req.query.limit, 10, 100, 'Leaderboard limit');
   const profiles = await getChatLeaderboard(guildId, limit);
-  res.json({ success: true, data: profiles.map(profilePayload) });
+  res.json({ success: true, data: profiles.map((profile, index) => profilePayload(profile, index + 1)) });
 }
 
 export async function getProfile(req, res) {
   const guildId = cleanDiscordId(req.query.guildId || process.env.GUILD_ID, 'Guild ID');
   const userId = cleanDiscordId(req.params.userId, 'User ID');
   const profile = await getChatLevelProfile(guildId, userId);
-  res.json({ success: true, data: { guildId, userId, ...profilePayload(profile) } });
+  const position = await getChatRankPosition(guildId, userId, prisma, profile);
+  res.json({ success: true, data: { guildId, userId, ...profilePayload(profile, position) } });
 }
 
 export async function listGrants(req, res) {
@@ -46,7 +48,7 @@ export async function listGrants(req, res) {
 
 export async function retryGrant(req, res) {
   const ok = await retryRewardGrant(cleanString(req.params.id, { min: 1, max: 64, allowEmpty: false, field: 'Grant ID' }));
-  if (!ok) return res.status(409).json({ success: false, message: 'Grant không thể retry (đã hoàn thành hoặc đang được lease)' });
+  if (!ok) return res.status(409).json({ success: false, message: 'Phần thưởng này đã hoàn tất hoặc đang được xử lý. Bạn chưa cần thao tác thêm.' });
   res.json({ success: true });
 }
 

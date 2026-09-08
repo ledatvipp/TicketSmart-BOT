@@ -74,11 +74,13 @@ test('client validation blocks fractional counters, invalid presentation values 
   }
 });
 
-test('all reward states stay distinct and only deferred or failed records expose retry', () => {
+test('reward states stay distinct, remain actionable, and expose only user-facing text', () => {
   for (const status of ['PENDING', 'LEASED', 'DEFERRED', 'COMPLETED', 'FAILED']) {
     const result = rewardState({ status });
     assert.equal(result.raw, status);
     assert.equal(result.retryable, ['DEFERRED', 'FAILED'].includes(status));
+    assert.ok(result.tone);
+    assert.doesNotMatch(`${result.label} ${result.detail}`, /PENDING|LEASED|DEFERRED|COMPLETED|FAILED/);
   }
   assert.notEqual(rewardState({ status: 'PENDING' }).label, rewardState({ status: 'DEFERRED' }).label);
   assert.equal(rewardState({ status: 'error' }).retryable, false);

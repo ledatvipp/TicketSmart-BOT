@@ -1,6 +1,6 @@
 {
   "name": "discord-smart-ticket-system",
-  "version": "7.3.3",
+  "version": "7.3.5",
   "description": "Multi-cluster Discord support command center with OpenRouter AI, SmartLearn quality gates, ticket intelligence and routing analytics",
   "type": "module",
   "private": true,
@@ -22,7 +22,7 @@
     "seed:options": "node scripts/seed-options.js",
     "test": "npm run test:unit && npm run test:migrations",
     "check": "node scripts/check-syntax.js",
-    "verify": "npm run db:generate && npm run db:validate && npm run check && npm run security:scan && npm test && npm run build",
+    "verify": "npm run db:generate && npm run db:validate && npm run check && npm run security:scan && npm test && npm run build && npm run package:release",
     "install:all": "npm ci && npm --prefix src/web ci",
     "seed:knowledge": "node scripts/seed-knowledge.js",
     "seed:local-account": "node scripts/seed-local-account.js",
@@ -30,10 +30,11 @@
     "seed:clusters": "node scripts/seed-clusters.js",
     "db:baseline-existing": "node scripts/baseline-existing-db.js",
     "db:validate": "prisma validate --schema prisma/schema.prisma",
-    "test:unit": "node --test tests/*.test.js",
+    "test:unit": "node scripts/run-unit-tests.js",
     "test:migrations": "node --no-warnings scripts/check-migrations.js",
     "security:scan": "node scripts/security-scan.js",
-    "db:push:dev": "node scripts/db-push-dev.js"
+    "db:push:dev": "node scripts/db-push-dev.js",
+    "package:release": "node scripts/package-release.js"
   },
   "dependencies": {
     "@prisma/client": "^5.10.0",
