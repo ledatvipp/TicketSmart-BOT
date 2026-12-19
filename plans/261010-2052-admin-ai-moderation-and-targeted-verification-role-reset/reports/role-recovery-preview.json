@@ -1,0 +1,14 @@
+{
+  "snapshot": "logs/role-reset/2c8ba267-3ec1-4555-8f5b-3d2739818514.json",
+  "holderRows": 97,
+  "allChangesExactlyTargetRemoval": true,
+  "counts": {
+    "members": 3158,
+    "changing": 97,
+    "skipped": {
+      "unchanged": 3037,
+      "bot": 24
+    },
+    "retainedUneditableRoles": 3
+  }
+}

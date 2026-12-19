@@ -1,3 +1,5 @@
+import { parseAllowedIps } from '../api/middleware/botAuth.js';
+
 const COMMON_REQUIRED = ['DATABASE_URL', 'BOT_API_SECRET'];
 const PLACEHOLDER_RE = /^(change[-_ ]?me|secret|password|your[-_]|example|test123|123456)/i;
 
@@ -101,6 +103,9 @@ export function validateEnv(scope = 'common') {
   }
   validateWebhookKey();
 
+  if (!process.env.PORT && process.env.SERVER_PORT) {
+    process.env.PORT = process.env.SERVER_PORT;
+  }
   requireInteger('PORT', { min: 1, max: 65535 });
   requireInteger('REFRESH_TOKEN_TTL_DAYS', { min: 1, max: 90 });
   requireInteger('API_RATE_LIMIT', { min: 1, max: 100_000 });
@@ -116,8 +121,17 @@ export function validateEnv(scope = 'common') {
   requireByteLimit('API_JSON_LIMIT', { minBytes: 1024, maxBytes: 10 * 1024 * 1024 });
   requireByteLimit('UPLOAD_JSON_LIMIT', { minBytes: 1024, maxBytes: 20 * 1024 * 1024 });
   requireDuration('ACCESS_TOKEN_TTL', { maxSeconds: 24 * 60 * 60 });
-  for (const name of ['COOKIE_SECURE', 'ALLOW_LEGACY_PLAINTEXT_REFRESH', 'ALLOW_LEGACY_BODY_REFRESH', 'ALLOW_INSECURE_BOT_API']) {
+  for (const name of ['COOKIE_SECURE', 'ALLOW_LEGACY_PLAINTEXT_REFRESH', 'ALLOW_LEGACY_BODY_REFRESH', 'ALLOW_INSECURE_BOT_API', 'HOST_CHECK']) {
     requireBoolean(name);
+  }
+  requireInteger('SOCKET_MAX_CONNECTIONS_PER_IP', { min: 1, max: 1000 });
+  requireInteger('BOT_AUTH_MAX_FAILURES', { min: 3, max: 1000 });
+  requireInteger('SECURITY_EVENT_RETENTION_DAYS', { min: 1, max: 3650 });
+  requireInteger('NOTIFICATION_RETENTION_DAYS', { min: 1, max: 3650 });
+  requireInteger('CHAT_LEVEL_LEDGER_RETENTION_DAYS', { min: 1, max: 3650 });
+  const allowedBotIps = parseAllowedIps(process.env.BOT_API_ALLOWED_IPS);
+  if (allowedBotIps.invalid.length) {
+    throw new Error(`BOT_API_ALLOWED_IPS có mục không hợp lệ: ${allowedBotIps.invalid.join(', ')}`);
   }
 
   if (process.env.NODE_ENV === 'production') {

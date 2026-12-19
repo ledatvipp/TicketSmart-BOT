@@ -155,12 +155,7 @@ export async function buildSmartResponse({
   const primaryArticle = evidence?.sufficient === false ? null : (knowledge.results[0] || null);
   let body = grounded.answer
     ? answerPreview(grounded.answer)
-    : answerPreview(fallbackBody(intent, intents));
-  if (!grounded.answer && primaryIntent.action === 'SHOW_GUIDE' && !primaryArticle) {
-    body += evidence?.sufficient === false
-      ? '\n\n_Knowledge Base chưa đủ bằng chứng cho câu hỏi này; nếu vẫn chưa rõ hãy tạo ticket để staff xác nhận._'
-      : '\n\n_Nếu bạn vẫn chưa rõ, hãy bấm nút phù hợp ở phía dưới._';
-  }
+    : 'Mình chưa có tài liệu đã duyệt đủ căn cứ cho câu hỏi này. Bạn hãy hỏi staff hoặc tạo ticket để được xác nhận nhé.';
   if (intent.needsClarification) {
     const question = cleanDiscordText(intent.clarificationQuestion || 'Bạn đang cần hỗ trợ về nội dung nào?', 220);
     body = `${question}\n\n${body}`.slice(0, 1100);

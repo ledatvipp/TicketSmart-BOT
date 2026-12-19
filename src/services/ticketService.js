@@ -1,12 +1,15 @@
 import { prisma } from '../lib/db.js';
 import { mergeWhereWithTicketScope } from '../api/security/policy.js';
 import { cleanString, cleanStringArray, ValidationError } from '../api/security/validation.js';
-import { captureResolvedTicketLearning } from '../smartlearn/resolvedTicketLearning.js';
+import { enqueueBotAction } from './botActionOutbox.js';
+import { SMARTLEARN_TICKET_EXTRACT_KIND } from '../smartlearn/ticket-learning-worker.js';
+import { buildClosedTicketData } from './ticketState.js';
 
 export const TICKET_INCLUDE = Object.freeze({
-  option: { select: { id: true, name: true, emoji: true, color: true } },
+  option: { select: { id: true, name: true, emoji: true, color: true, slaResponseMinutes: true, slaResolutionMinutes: true } },
   _count: { select: { messages: true } },
 });
+
 
 export async function claimTicketRecord({ selector, actor, user }) {
   const existing = await prisma.ticket.findFirst({
@@ -56,8 +59,8 @@ export async function assignTicketRecord({ selector, actor, assignee, user }) {
   };
 }
 
-export async function closeTicketRecord({ selector, actor, user, reason, closeType }) {
-  const existing = await prisma.ticket.findFirst({
+export async function closeTicketRecord({ selector, actor, user, reason, closeType, db = prisma, guildId = process.env.GUILD_ID }) {
+  const existing = await db.ticket.findFirst({
     where: mergeWhereWithTicketScope(selector, user),
   });
   if (!existing) return { status: 'not_found' };
@@ -70,31 +73,34 @@ export async function closeTicketRecord({ selector, actor, user, reason, closeTy
     ? cleanString(closeType, { max: 40 })
     : (safeReason ? 'custom' : 'silent');
   const now = new Date();
-  const updated = await prisma.ticket.updateMany({
-    where: { id: existing.id, status: { not: 'closed' } },
-    data: {
-      status: 'closed',
-      workflowStatus: 'resolved',
-      aiPaused: true,
-      closedAt: now,
-      closedBy: actor.discordId,
-      closeReason: safeReason,
-    },
+  const result = await db.$transaction(async (tx) => {
+    const updated = await tx.ticket.updateMany({
+      where: { id: existing.id, status: existing.status },
+      data: buildClosedTicketData({ actorId: actor.discordId, reason: safeReason, at: now }),
+    });
+    if (updated.count !== 1) return null;
+    const ticket = await tx.ticket.findUnique({ where: { id: existing.id }, include: TICKET_INCLUDE });
+    const config = guildId ? await tx.guildConfig.findUnique({ where: { guildId } }) : null;
+    let learning = null;
+    if (config?.smartLearnEnabled && config.smartLearnFromResolvedTickets !== false && ticket.channelId) {
+      const dedupeKey = `${SMARTLEARN_TICKET_EXTRACT_KIND}:${guildId}:${ticket.id}`;
+      if (!await tx.botActionDelivery.findUnique({ where: { dedupeKey } })) {
+        await enqueueBotAction(tx, {
+          dedupeKey, kind: SMARTLEARN_TICKET_EXTRACT_KIND, ticketId: ticket.id,
+          channelId: ticket.channelId, payload: { guildId, ticketId: ticket.id }, now,
+        });
+      }
+      learning = { queued: true };
+    }
+    return { ticket, learning };
   });
-  if (updated.count !== 1) return { status: 'conflict' };
-  const ticket = await prisma.ticket.findUnique({ where: { id: existing.id }, include: TICKET_INCLUDE });
-  let learning = null;
-  try {
-    learning = await captureResolvedTicketLearning(prisma, existing.id);
-  } catch (error) {
-    console.warn('[SMARTLEARN RESOLVED TICKET]', existing.id, error.message);
-  }
-  return { status: 'ok', ticket, reason: safeReason, closeType: safeCloseType, learning };
+  if (!result) return { status: 'conflict' };
+  return { status: 'ok', ...result, reason: safeReason, closeType: safeCloseType };
 }
 
 export async function moveTicketRecord({
   selector, actor, user, targetOptionId, reason = null, source = 'api',
-  fromCategoryId = null, toCategoryId = null,
+  fromCategoryId = null, toCategoryId = null, targetClusterKey = undefined,
 }) {
   const existing = await prisma.ticket.findFirst({
     where: mergeWhereWithTicketScope(selector, user),
@@ -102,7 +108,9 @@ export async function moveTicketRecord({
   });
   if (!existing) return { status: 'not_found' };
   if (!['open', 'claimed'].includes(existing.status)) return { status: 'invalid_state', currentStatus: existing.status };
-  if (existing.optionId === targetOptionId) return { status: 'same_option', ticket: existing };
+  if (existing.optionId === targetOptionId && (targetClusterKey === undefined || targetClusterKey === existing.clusterKey)) {
+    return { status: 'same_option', ticket: existing };
+  }
 
   const target = await prisma.option.findFirst({
     where: { id: targetOptionId, isActive: true },
@@ -110,9 +118,10 @@ export async function moveTicketRecord({
   });
   if (!target) return { status: 'target_not_found' };
 
+  const effectiveCluster = targetClusterKey !== undefined ? targetClusterKey : existing.clusterKey;
   const scopes = String(target.clusterKeys || '*').split(',').map((item) => item.trim()).filter(Boolean);
-  if (existing.clusterKey && !scopes.includes('*') && !scopes.includes(existing.clusterKey)) {
-    return { status: 'cluster_mismatch', clusterKey: existing.clusterKey, target };
+  if (effectiveCluster && !scopes.includes('*') && !scopes.includes(effectiveCluster)) {
+    return { status: 'cluster_mismatch', clusterKey: effectiveCluster, target };
   }
 
   const safeReason = reason ? cleanString(reason, { max: 500 }) : null;
@@ -125,6 +134,7 @@ export async function moveTicketRecord({
         where: { id: existing.id, optionId: existing.optionId, status: { in: ['open', 'claimed'] } },
         data: {
           optionId: target.id,
+          ...(targetClusterKey !== undefined ? { clusterKey: targetClusterKey } : {}),
           moveCount: { increment: 1 },
           lastMovedAt: now,
           lastMovedBy: actor.discordId,

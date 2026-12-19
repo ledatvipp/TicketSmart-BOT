@@ -11,13 +11,15 @@ const error = ref('');
 onMounted(async () => {
   const code = route.query.code;
   const state = route.query.state;
-  if (!code || !state) {
-    error.value = 'Thiếu code/state OAuth';
+  if (!code) {
+    error.value = 'Thiếu code OAuth';
     return;
   }
   try {
-    await auth.loginWithCode(String(code), String(state));
-    router.replace('/dashboard');
+    await auth.loginWithCode(code, state);
+    const redirect = sessionStorage.getItem('login_redirect') || '/dashboard';
+    sessionStorage.removeItem('login_redirect');
+    router.replace(redirect);
   } catch (e) {
     error.value = e.response?.data?.message || 'Đăng nhập thất bại';
     setTimeout(() => router.replace('/login'), 3000);

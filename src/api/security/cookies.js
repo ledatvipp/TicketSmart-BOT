@@ -48,12 +48,14 @@ function appendCookie(res, cookie) {
 }
 
 export function setRefreshCookie(res, token, maxAgeSeconds = 30 * 24 * 60 * 60) {
-  appendCookie(res, serializeCookie(refreshCookieName(), token, { maxAge: maxAgeSeconds, sameSite: 'Lax' }));
+  // Strict: cookie chỉ gắn vào request cùng site (SPA gọi /api/auth/refresh), không bao giờ theo link từ trang khác.
+  appendCookie(res, serializeCookie(refreshCookieName(), token, { maxAge: maxAgeSeconds, sameSite: 'Strict' }));
 }
 
 export function clearRefreshCookie(res) {
-  appendCookie(res, serializeCookie(refreshCookieName(), '', { maxAge: 0, sameSite: 'Lax' }));
+  appendCookie(res, serializeCookie(refreshCookieName(), '', { maxAge: 0, sameSite: 'Strict' }));
 }
+
 
 export function getRefreshCookie(req) {
   return parseCookies(req.headers.cookie)[refreshCookieName()] || null;

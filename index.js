@@ -1,10 +1,15 @@
 // Production supervisor: chạy API và Discord bot, tự hồi phục có giới hạn.
-// Database/build được thực hiện bằng lệnh deploy rõ ràng, không tự npm install hoặc --accept-data-loss.
+// Tạo Prisma Client và áp migration an toàn trước khi mở API/bot; không tự npm install hoặc --accept-data-loss.
 import 'dotenv/config';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { readFileSync } from 'fs';
+import { prepareDatabase } from './src/lib/databaseBootstrap.js';
+
+if (process.env.SERVER_PORT && (!process.env.PORT || process.env.PORT !== process.env.SERVER_PORT)) {
+  process.env.PORT = process.env.SERVER_PORT;
+}
 
 const root = dirname(fileURLToPath(import.meta.url));
 let appVersion = 'unknown';
@@ -102,6 +107,50 @@ function shutdown(signal, exitCode = 0) {
 process.once('SIGINT', () => shutdown('SIGINT'));
 process.once('SIGTERM', () => shutdown('SIGTERM'));
 
-console.log(`🤖 Discord Smart Ticket System v${appVersion}`);
-console.log('ℹ️  Deploy lần đầu: npm run db:generate && npm run db:deploy && npm run build');
-for (const [name, file] of processSpecs) startProcess(name, file);
+function watchDeployStamp() {
+  const stampPath = join(root, '.deploy-stamp');
+  let lastStamp = null;
+  try {
+    lastStamp = readFileSync(stampPath, 'utf8').trim();
+  } catch {
+    lastStamp = null;
+  }
+
+  const watcher = setInterval(() => {
+    if (shuttingDown) return;
+    let currentStamp = null;
+    try {
+      currentStamp = readFileSync(stampPath, 'utf8').trim();
+    } catch {
+      return;
+    }
+    if (currentStamp && lastStamp !== null && currentStamp !== lastStamp) {
+      lastStamp = currentStamp;
+      console.log(`🔄 Phát hiện bản cập nhật SFTP mới (${currentStamp}), đang tự động khởi động lại API & BOT...`);
+      for (const name of processSpecs.keys()) {
+        restartHistory.set(name, []);
+        const child = children.get(name);
+        if (child) child.kill('SIGTERM');
+      }
+    } else if (lastStamp === null && currentStamp) {
+      lastStamp = currentStamp;
+    }
+  }, 15_000);
+  watcher.unref?.();
+}
+
+async function startSupervisor() {
+  console.log(`🤖 Discord Smart Ticket System v${appVersion}`);
+  try {
+    await prepareDatabase({ root });
+  } catch (error) {
+    console.error('❌ Không thể chuẩn bị Prisma trước khi khởi động:', error);
+    process.exitCode = 1;
+    return;
+  }
+
+  for (const [name, file] of processSpecs) startProcess(name, file);
+  watchDeployStamp();
+}
+
+void startSupervisor();

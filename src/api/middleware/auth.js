@@ -96,11 +96,18 @@ export function refreshCookieMaxAgeSeconds() {
   return REFRESH_TTL_DAYS * 24 * 60 * 60;
 }
 
-/** DB chỉ lưu SHA-256; raw token chỉ đi vào cookie HttpOnly. */
-export const generateRefreshToken = async (discordId, db = prisma) => {
+/** DB chỉ lưu SHA-256; raw token chỉ đi vào cookie HttpOnly. `meta` ({ ip, userAgent }) chỉ để hiển thị phiên. */
+export const generateRefreshToken = async (discordId, db = prisma, meta = {}) => {
   const rawToken = makeRawRefreshToken();
   await db.refreshToken.create({
-    data: { token: hashRefreshToken(rawToken), discordId, expiresAt: refreshExpiresAt() },
+    data: {
+      token: hashRefreshToken(rawToken),
+      discordId,
+      expiresAt: refreshExpiresAt(),
+      ip: meta.ip || null,
+      userAgent: meta.userAgent || null,
+      lastUsedAt: new Date(),
+    },
   });
   return rawToken;
 };
@@ -116,11 +123,14 @@ async function findRefreshRecord(rawToken, db = prisma) {
   return record;
 }
 
+/** Bản ghi refresh hiện tại của cookie (dùng để đánh dấu "phiên này" trong danh sách phiên). */
+export const getRefreshRecord = (rawToken) => findRefreshRecord(rawToken);
+
 /**
  * Rotation nguyên tử. updateMany có điều kiện đảm bảo hai request song song không thể
  * cùng consume một refresh token. Reuse token đã revoke sẽ revoke toàn bộ phiên user.
  */
-export async function rotateRefreshToken(rawToken) {
+export async function rotateRefreshToken(rawToken, meta = {}) {
   if (!rawToken) return { status: 'invalid' };
   return prisma.$transaction(async (tx) => {
     const record = await findRefreshRecord(rawToken, tx);
@@ -160,11 +170,15 @@ export async function rotateRefreshToken(rawToken) {
         token: hashRefreshToken(nextRawToken),
         discordId: record.discordId,
         expiresAt: refreshExpiresAt(),
+        ip: meta.ip || record.ip || null,
+        userAgent: meta.userAgent || record.userAgent || null,
+        lastUsedAt: now,
       },
     });
     return { status: 'ok', discordId: record.discordId, refreshToken: nextRawToken };
   });
 }
+
 
 /** Dùng cho kiểm tra tương thích; refresh endpoint nên dùng rotateRefreshToken. */
 export const verifyRefreshToken = async (rawToken) => {

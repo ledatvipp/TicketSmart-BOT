@@ -1,0 +1,13 @@
+# Targeted role reset and minimal ticket panel
+
+Status: DONE
+
+Added preview-only-by-default `--remove-role ROLE_ID`, with explicit `policyMode: remove-role` snapshots. Apply/restore derive policy exclusively from snapshots and reject new policy flags. Legacy full-reset snapshots remain compatible. Targeted mode includes human staff, owner and operator, skips bots and nonholders, removes only the selected role through individual idempotent requests, and restores only selected-role removal intents recorded by the matching apply journal. Unrelated concurrently added or removed roles remain untouched. Existing private backup ACLs, fsync intent journals, guild locks, operator/bot permission checks and role metadata/hierarchy checks remain active.
+
+New ticket panels contain only Gọi staff and Đóng; required cluster selection remains available. Existing creation forms, close/transcript/rating workflows are outside this patch. Panel discovery recognizes both new and legacy controls; no-op refresh and serialized channel refresh behavior remain intact. Legacy staff/add/status controls authorize before directing users to chat/dashboard. AI ask/choice/modal handlers fail closed for missing/true `aiAdminOnly`, including pending forms; explicit false preserves compatible AI handlers. Encoded custom IDs additionally require actual ticket ownership or staff authorization.
+
+Validation: `node --test tests/member-role-reset.test.js tests/ticket-panel.test.js` passed 45/45 (24 role reset, 21 panel). Source syntax checks passed for role service/CLI and ticket panel/interaction handlers. Coverage includes targeted owner/operator/staff removal, unrelated concurrent changes during apply and restore, ambiguous attempted-write restore, immediate target source drift, tampered snapshots, invalid CLI combinations, panel rediscovery/no-op/concurrency and obsolete-control authorization/zero-provider routes.
+
+Follow-up correction: targeted `snapshot.members` now contains only human holders of the selected role. Guild total and bot/nonholder skip counts remain in `counts` for clear preview summaries; full-reset snapshots still contain all guild members. Added regression assertions for exact holder IDs including staff/owner/operator and an empty targeted snapshot when only a bot holds the role. The initial broad preview must be discarded and regenerated before apply.
+
+No live Discord login or role changes were performed. Discord still has no transactional CAS; run a fresh preview immediately before the authorized live apply and verify remaining human holders afterward. Primary owns documentation, live rollout and broader validation.

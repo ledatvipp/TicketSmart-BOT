@@ -2,7 +2,11 @@ import { prisma } from '../../lib/db.js';
 // Re-export phần policy thuần để controller hiện tại không phải đổi import.
 export {
   STAFF_ROLES,
+  KNOWN_PERMISSIONS,
+  NO_OPTIONS_SENTINEL,
   normalizeRole,
+  normalizePermissionName,
+  isKnownPermission,
   parseAllowedOptions,
   serializeAllowedOptions,
   permissionsForStaff,
@@ -17,6 +21,8 @@ import {
   hasPermission,
   mergeWhereWithTicketScope,
   normalizeRole,
+  normalizePermissionName,
+  isKnownPermission,
 } from './policyCore.js';
 
 export function requirePermission(permission) {

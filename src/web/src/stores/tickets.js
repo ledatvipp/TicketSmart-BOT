@@ -4,7 +4,7 @@ import { on } from '../socket';
 
 const DEFAULT_FILTERS = {
   status: '', type: '', priority: '', search: '', tag: '',
-  creatorId: '', claimerId: '', optionId: '', clusterKey: '',
+  creatorId: '', claimerId: '', optionId: '', slaStatus: '',
   mineOnly: false, staleHours: '',
   sortBy: 'openedAt', sortDir: 'desc',
 };
@@ -19,6 +19,9 @@ const DEFAULT_FILTERS = {
  *   "option:Bug"         → search by option name (fallback search)
  *   "is:mine"            → mineOnly
  *   "is:stale"           → staleHours=24
+ *   "is:breached" / "sla:breached" → slaStatus=breached
+ *   "is:warning" / "sla:warning"   → slaStatus=warning
+ *   "is:ontrack" / "sla:ok"        → slaStatus=on_track
  *   "John payment lỗi"   → search (full-text)
  *
  * Trả về { search, ...filters } để merge vào store.filters
@@ -32,23 +35,31 @@ export function parseSmartSearch(input) {
 
   for (const raw of tokens) {
     const token = raw.replace(/^"|"$/g, '');
-    const m = token.match(/^(user|staff|tag|status|priority|cluster|is):(.+)$/i);
+    const m = token.match(/^(user|staff|tag|status|priority|is|sla):(.+)$/i);
     if (!m) {
       remaining.push(token);
       continue;
     }
     const [, key, value] = m;
     const k = key.toLowerCase();
-    const v = value.trim();
+    const v = value.trim().toLowerCase();
     if (k === 'user')     out.creatorId = v;
     else if (k === 'staff') out.claimerId = v;
     else if (k === 'tag')   out.tag = v;
-    else if (k === 'status' && ['open', 'claimed', 'closed'].includes(v.toLowerCase())) out.status = v.toLowerCase();
-    else if (k === 'priority' && ['normal', 'high', 'urgent'].includes(v.toLowerCase())) out.priority = v.toLowerCase();
-    else if (k === 'cluster') out.clusterKey = v.toLowerCase();
+    else if (k === 'status' && ['open', 'claimed', 'closed'].includes(v)) out.status = v;
+    else if (k === 'priority' && ['normal', 'high', 'urgent'].includes(v)) out.priority = v;
     else if (k === 'is') {
       if (v === 'mine') out.mineOnly = true;
       else if (v === 'stale') out.staleHours = '24';
+      else if (v === 'breached') out.slaStatus = 'breached';
+      else if (v === 'warning') out.slaStatus = 'warning';
+      else if (v === 'ontrack' || v === 'ok') out.slaStatus = 'on_track';
+      else remaining.push(token);
+    } else if (k === 'sla') {
+      if (v === 'breached') out.slaStatus = 'breached';
+      else if (v === 'warning') out.slaStatus = 'warning';
+      else if (v === 'ok' || v === 'ontrack') out.slaStatus = 'on_track';
+      else remaining.push(token);
     } else remaining.push(token);
   }
 
@@ -216,7 +227,6 @@ export const useTickets = defineStore('tickets', {
       if (f.status && t.status !== f.status) return false;
       if (f.type && t.type !== f.type) return false;
       if (f.priority && t.priority !== f.priority) return false;
-      if (f.clusterKey && t.clusterKey !== f.clusterKey) return false;
       return true;
     },
   },

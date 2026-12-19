@@ -255,3 +255,11 @@ export async function stopWebhookWorker() {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
+
+export function getWebhookWorkerStatus() {
+  return {
+    status: workerTimer ? 'running' : 'stopped',
+    intervalMs: WORKER_INTERVAL_MS,
+    busy: workerBusy,
+  };
+}

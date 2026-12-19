@@ -1,8 +1,10 @@
+import { isAdminAiOnly } from '../../intelligence/ai-policy.js';
 import { EmbedBuilder, MessageFlags } from 'discord.js';
 import {
   getOptions,
   getClusters,
   getConfig,
+  loadConfig,
   sendSmartFeedback,
   updateIntentDetection,
   getIntentDetection,
@@ -51,10 +53,15 @@ export async function handleSmartButton(interaction) {
   const parts = interaction.customId.split(':');
   const type = parts[1];
   const startedAt = Date.now();
+  const expectedUserId = type === 'escalate' ? parts[2] : parts[3];
+  if (['ticket', 'cluster', 'feedback', 'correct', 'escalate'].includes(type)) {
+    if (!assertOwner(interaction, expectedUserId)) return;
+    const response = await loadConfig();
+    if (isAdminAiOnly(response?.data || response || {})) return interaction.reply({ content: 'AI chỉ dành cho quản trị viên. Bạn có thể tạo ticket để staff hỗ trợ.', flags: MessageFlags.Ephemeral });
+  }
 
   if (type === 'ticket') {
     const [, , optionId, userId, detectionId, encodedClusterKey] = parts;
-    if (!assertOwner(interaction, userId)) return;
 
     try {
       const [options, detection] = await Promise.all([getOptions(), getIntentDetection(detectionId)]);
@@ -88,7 +95,6 @@ export async function handleSmartButton(interaction) {
 
   if (type === 'cluster') {
     const [, , clusterKey, userId, detectionId] = parts;
-    if (!assertOwner(interaction, userId)) return;
     const [detection, options, configResponse, conversation, clusterRows] = await Promise.all([
       getIntentDetection(detectionId),
       getOptions(),
@@ -138,7 +144,6 @@ export async function handleSmartButton(interaction) {
 
   if (type === 'feedback') {
     const [, , vote, userId, detectionId] = parts;
-    if (!assertOwner(interaction, userId)) return;
 
     await sendSmartFeedback({ detectionId, userId, helpful: vote === 'y' });
     await updateIntentDetection(detectionId, { status: vote === 'y' ? 'helpful' : 'needs_review' });
@@ -192,7 +197,6 @@ export async function handleSmartButton(interaction) {
 
   if (type === 'correct') {
     const [, , intentKey, userId, detectionId] = parts;
-    if (!assertOwner(interaction, userId)) return;
     const intent = INTENT_MAP.get(intentKey);
     if (!intent) {
       await interaction.reply({ content: '❌ Intent này không còn được hỗ trợ.', flags: MessageFlags.Ephemeral });
@@ -255,7 +259,6 @@ export async function handleSmartButton(interaction) {
 
   if (type === 'escalate') {
     const [, , userId, detectionId] = parts;
-    if (!assertOwner(interaction, userId)) return;
     const [detection, configResponse] = await Promise.all([getIntentDetection(detectionId), getConfig()]);
     const cfg = configResponse?.data || configResponse || {};
 

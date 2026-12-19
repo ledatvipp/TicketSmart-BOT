@@ -1,0 +1,1122 @@
+[
+  {
+    "test": "T1.01 (F1 - SQLite Forward Migration): SLA fields exist on Option and GuildConfig models",
+    "lineNum": 75,
+    "code": "assert.ok(optionSla, 'Option.slaResolutionMinutes column must exist');"
+  },
+  {
+    "test": "T1.01 (F1 - SQLite Forward Migration): SLA fields exist on Option and GuildConfig models",
+    "lineNum": 76,
+    "code": "assert.equal(Number(optionSla.notnull), 0, 'Option.slaResolutionMinutes should be nullable');"
+  },
+  {
+    "test": "T1.01 (F1 - SQLite Forward Migration): SLA fields exist on Option and GuildConfig models",
+    "lineNum": 79,
+    "code": "assert.ok(guildConfigSla, 'GuildConfig.slaResolutionMinutes column must exist');"
+  },
+  {
+    "test": "T1.01 (F1 - SQLite Forward Migration): SLA fields exist on Option and GuildConfig models",
+    "lineNum": 80,
+    "code": "assert.equal(Number(guildConfigSla.notnull), 1, 'GuildConfig.slaResolutionMinutes must be NOT NULL');"
+  },
+  {
+    "test": "T1.01 (F1 - SQLite Forward Migration): SLA fields exist on Option and GuildConfig models",
+    "lineNum": 81,
+    "code": "assert.equal(guildConfigSla.dflt_value, '1440', 'GuildConfig.slaResolutionMinutes default must be 1440');"
+  },
+  {
+    "test": "T1.02 (F2 - SLA Calculation): Accurately computes remaining time and non-breached safe status",
+    "lineNum": 96,
+    "code": "assert.equal(sla.isResponseBreached, false);"
+  },
+  {
+    "test": "T1.02 (F2 - SLA Calculation): Accurately computes remaining time and non-breached safe status",
+    "lineNum": 97,
+    "code": "assert.equal(sla.isResolutionBreached, false);"
+  },
+  {
+    "test": "T1.02 (F2 - SLA Calculation): Accurately computes remaining time and non-breached safe status",
+    "lineNum": 98,
+    "code": "assert.equal(sla.isBreached, false);"
+  },
+  {
+    "test": "T1.02 (F2 - SLA Calculation): Accurately computes remaining time and non-breached safe status",
+    "lineNum": 99,
+    "code": "assert.equal(sla.isDualBreached, false);"
+  },
+  {
+    "test": "T1.02 (F2 - SLA Calculation): Accurately computes remaining time and non-breached safe status",
+    "lineNum": 100,
+    "code": "assert.equal(sla.responseRemainingMinutes, 45);"
+  },
+  {
+    "test": "T1.02 (F2 - SLA Calculation): Accurately computes remaining time and non-breached safe status",
+    "lineNum": 101,
+    "code": "assert.equal(sla.resolutionRemainingMinutes, 225);"
+  },
+  {
+    "test": "T1.02 (F2 - SLA Calculation): Accurately computes remaining time and non-breached safe status",
+    "lineNum": 102,
+    "code": "assert.equal(sla.urgencyLevel, 'warning');"
+  },
+  {
+    "test": "T1.03 (F3 - Live Countdown Panel): Formats Discord epoch timestamp pills",
+    "lineNum": 117,
+    "code": "assert.ok(display.responseLine.includes('<t:'));"
+  },
+  {
+    "test": "T1.03 (F3 - Live Countdown Panel): Formats Discord epoch timestamp pills",
+    "lineNum": 118,
+    "code": "assert.ok(display.responseLine.includes(':R>'));"
+  },
+  {
+    "test": "T1.03 (F3 - Live Countdown Panel): Formats Discord epoch timestamp pills",
+    "lineNum": 119,
+    "code": "assert.ok(display.resolutionLine.includes('<t:'));"
+  },
+  {
+    "test": "T1.03 (F3 - Live Countdown Panel): Formats Discord epoch timestamp pills",
+    "lineNum": 120,
+    "code": "assert.ok(display.resolutionLine.includes(':R>'));"
+  },
+  {
+    "test": "T1.03 (F3 - Live Countdown Panel): Formats Discord epoch timestamp pills",
+    "lineNum": 121,
+    "code": "assert.equal(display.isBreached, false);"
+  },
+  {
+    "test": "T1.04 (F4 - Proactive SLA Escalation Query): Produces correct Prisma query conditions",
+    "lineNum": 130,
+    "code": "assert.equal(breachWhere.id, 't-001');"
+  },
+  {
+    "test": "T1.04 (F4 - Proactive SLA Escalation Query): Produces correct Prisma query conditions",
+    "lineNum": 131,
+    "code": "assert.deepEqual(breachWhere.status, { in: ['open', 'claimed'] });"
+  },
+  {
+    "test": "T1.04 (F4 - Proactive SLA Escalation Query): Produces correct Prisma query conditions",
+    "lineNum": 132,
+    "code": "assert.equal(breachWhere.firstResponseAt, null);"
+  },
+  {
+    "test": "T1.04 (F4 - Proactive SLA Escalation Query): Produces correct Prisma query conditions",
+    "lineNum": 133,
+    "code": "assert.deepEqual(breachWhere.openedAt, { lte: cutoff });"
+  },
+  {
+    "test": "T1.04 (F4 - Proactive SLA Escalation Query): Produces correct Prisma query conditions",
+    "lineNum": 135,
+    "code": "assert.equal(resBreachWhere.id, 't-001');"
+  },
+  {
+    "test": "T1.04 (F4 - Proactive SLA Escalation Query): Produces correct Prisma query conditions",
+    "lineNum": 136,
+    "code": "assert.deepEqual(resBreachWhere.status, { in: ['open', 'claimed'] });"
+  },
+  {
+    "test": "T1.04 (F4 - Proactive SLA Escalation Query): Produces correct Prisma query conditions",
+    "lineNum": 137,
+    "code": "assert.deepEqual(resBreachWhere.openedAt, { lte: cutoff });"
+  },
+  {
+    "test": "T1.04 (F4 - Proactive SLA Escalation Query): Produces correct Prisma query conditions",
+    "lineNum": 139,
+    "code": "assert.equal(escalateWhere.id, 't-001');"
+  },
+  {
+    "test": "T1.04 (F4 - Proactive SLA Escalation Query): Produces correct Prisma query conditions",
+    "lineNum": 140,
+    "code": "assert.equal(escalateWhere.status, 'open');"
+  },
+  {
+    "test": "T1.04 (F4 - Proactive SLA Escalation Query): Produces correct Prisma query conditions",
+    "lineNum": 141,
+    "code": "assert.equal(escalateWhere.claimerId, null);"
+  },
+  {
+    "test": "T1.04 (F4 - Proactive SLA Escalation Query): Produces correct Prisma query conditions",
+    "lineNum": 142,
+    "code": "assert.deepEqual(escalateWhere.priority, { not: 'urgent' });"
+  },
+  {
+    "test": "T1.04 (F4 - Proactive SLA Escalation Query): Produces correct Prisma query conditions",
+    "lineNum": 143,
+    "code": "assert.equal(escalateWhere.lastEscalatedAt, null);"
+  },
+  {
+    "test": "T1.04 (F4 - Proactive SLA Escalation Query): Produces correct Prisma query conditions",
+    "lineNum": 144,
+    "code": "assert.deepEqual(escalateWhere.openedAt, { lte: cutoff });"
+  },
+  {
+    "test": "T1.05 (F5 - SLA Analytics Aggregation): Aggregates compliance rate and resolution averages",
+    "lineNum": 149,
+    "code": "assert.ok(typeof analytics.complianceRate === 'number');"
+  },
+  {
+    "test": "T1.05 (F5 - SLA Analytics Aggregation): Aggregates compliance rate and resolution averages",
+    "lineNum": 150,
+    "code": "assert.ok(analytics.complianceRate >= 0 && analytics.complianceRate <= 100);"
+  },
+  {
+    "test": "T1.05 (F5 - SLA Analytics Aggregation): Aggregates compliance rate and resolution averages",
+    "lineNum": 151,
+    "code": "assert.ok(typeof analytics.totalTickets === 'number');"
+  },
+  {
+    "test": "T1.05 (F5 - SLA Analytics Aggregation): Aggregates compliance rate and resolution averages",
+    "lineNum": 152,
+    "code": "assert.ok(typeof analytics.avgResponseMinutes === 'number');"
+  },
+  {
+    "test": "T1.05 (F5 - SLA Analytics Aggregation): Aggregates compliance rate and resolution averages",
+    "lineNum": 153,
+    "code": "assert.ok(typeof analytics.avgResolutionMinutes === 'number');"
+  },
+  {
+    "test": "T1.05 (F5 - SLA Analytics Aggregation): Aggregates compliance rate and resolution averages",
+    "lineNum": 154,
+    "code": "assert.ok(Array.isArray(analytics.breachesByStaff));"
+  },
+  {
+    "test": "T1.06 (F6 - Staff Metrics Engine): Calculates staff workload, compliance, and active shift",
+    "lineNum": 180,
+    "code": "assert.equal(activeTickets, 1);"
+  },
+  {
+    "test": "T1.06 (F6 - Staff Metrics Engine): Calculates staff workload, compliance, and active shift",
+    "lineNum": 181,
+    "code": "assert.equal(closedTickets, 1);"
+  },
+  {
+    "test": "T1.06 (F6 - Staff Metrics Engine): Calculates staff workload, compliance, and active shift",
+    "lineNum": 189,
+    "code": "assert.equal(slaComplianceRate, 100);"
+  },
+  {
+    "test": "T1.07 (F7 - Ticket Move & Transfer): Moves ticket across options, increments moveCount, logs audit",
+    "lineNum": 221,
+    "code": "assert.equal(moveResult.status, 'ok');"
+  },
+  {
+    "test": "T1.07 (F7 - Ticket Move & Transfer): Moves ticket across options, increments moveCount, logs audit",
+    "lineNum": 222,
+    "code": "assert.equal(moveResult.ticket.optionId, optB.id);"
+  },
+  {
+    "test": "T1.07 (F7 - Ticket Move & Transfer): Moves ticket across options, increments moveCount, logs audit",
+    "lineNum": 223,
+    "code": "assert.equal(moveResult.ticket.moveCount, 1);"
+  },
+  {
+    "test": "T1.07 (F7 - Ticket Move & Transfer): Moves ticket across options, increments moveCount, logs audit",
+    "lineNum": 224,
+    "code": "assert.equal(moveResult.move.fromOptionId, optA.id);"
+  },
+  {
+    "test": "T1.07 (F7 - Ticket Move & Transfer): Moves ticket across options, increments moveCount, logs audit",
+    "lineNum": 225,
+    "code": "assert.equal(moveResult.move.toOptionId, optB.id);"
+  },
+  {
+    "test": "T1.07 (F7 - Ticket Move & Transfer): Moves ticket across options, increments moveCount, logs audit",
+    "lineNum": 226,
+    "code": "assert.equal(moveResult.move.movedById, actor.discordId);"
+  },
+  {
+    "test": "T1.08 (F8 - Staff Command Center Data Contract): Satisfies schema expected by StaffView.vue",
+    "lineNum": 243,
+    "code": "assert.equal(typeof staffScorecardPayload.staffId, 'number');"
+  },
+  {
+    "test": "T1.08 (F8 - Staff Command Center Data Contract): Satisfies schema expected by StaffView.vue",
+    "lineNum": 244,
+    "code": "assert.equal(typeof staffScorecardPayload.discordId, 'string');"
+  },
+  {
+    "test": "T1.08 (F8 - Staff Command Center Data Contract): Satisfies schema expected by StaffView.vue",
+    "lineNum": 245,
+    "code": "assert.equal(typeof staffScorecardPayload.displayName, 'string');"
+  },
+  {
+    "test": "T1.08 (F8 - Staff Command Center Data Contract): Satisfies schema expected by StaffView.vue",
+    "lineNum": 246,
+    "code": "assert.equal(typeof staffScorecardPayload.role, 'string');"
+  },
+  {
+    "test": "T1.08 (F8 - Staff Command Center Data Contract): Satisfies schema expected by StaffView.vue",
+    "lineNum": 247,
+    "code": "assert.equal(typeof staffScorecardPayload.activeTickets, 'number');"
+  },
+  {
+    "test": "T1.08 (F8 - Staff Command Center Data Contract): Satisfies schema expected by StaffView.vue",
+    "lineNum": 248,
+    "code": "assert.equal(typeof staffScorecardPayload.closedTickets, 'number');"
+  },
+  {
+    "test": "T1.08 (F8 - Staff Command Center Data Contract): Satisfies schema expected by StaffView.vue",
+    "lineNum": 249,
+    "code": "assert.equal(typeof staffScorecardPayload.avgResponseTimeMinutes, 'number');"
+  },
+  {
+    "test": "T1.08 (F8 - Staff Command Center Data Contract): Satisfies schema expected by StaffView.vue",
+    "lineNum": 250,
+    "code": "assert.equal(typeof staffScorecardPayload.avgResolutionTimeMinutes, 'number');"
+  },
+  {
+    "test": "T1.08 (F8 - Staff Command Center Data Contract): Satisfies schema expected by StaffView.vue",
+    "lineNum": 251,
+    "code": "assert.equal(typeof staffScorecardPayload.slaComplianceRate, 'number');"
+  },
+  {
+    "test": "T1.08 (F8 - Staff Command Center Data Contract): Satisfies schema expected by StaffView.vue",
+    "lineNum": 252,
+    "code": "assert.ok(['active', 'busy', 'offline'].includes(staffScorecardPayload.shiftStatus));"
+  },
+  {
+    "test": "T1.09 (F9 - Dynamic Macros Interpolation): Safely interpolates user, staff, ticketNum, cluster, form fields",
+    "lineNum": 267,
+    "code": "assert.ok(result.includes('Chào HeroSteve'));"
+  },
+  {
+    "test": "T1.09 (F9 - Dynamic Macros Interpolation): Safely interpolates user, staff, ticketNum, cluster, form fields",
+    "lineNum": 268,
+    "code": "assert.ok(result.includes('nhân viên SupportAlex'));"
+  },
+  {
+    "test": "T1.09 (F9 - Dynamic Macros Interpolation): Safely interpolates user, staff, ticketNum, cluster, form fields",
+    "lineNum": 269,
+    "code": "assert.ok(result.includes('ticket #0042'));"
+  },
+  {
+    "test": "T1.09 (F9 - Dynamic Macros Interpolation): Safely interpolates user, staff, ticketNum, cluster, form fields",
+    "lineNum": 270,
+    "code": "assert.ok(result.includes('(Hỗ trợ kỹ thuật)'));"
+  },
+  {
+    "test": "T1.09 (F9 - Dynamic Macros Interpolation): Safely interpolates user, staff, ticketNum, cluster, form fields",
+    "lineNum": 271,
+    "code": "assert.ok(result.includes('tại cụm Skyblock'));"
+  },
+  {
+    "test": "T1.09 (F9 - Dynamic Macros Interpolation): Safely interpolates user, staff, ticketNum, cluster, form fields",
+    "lineNum": 272,
+    "code": "assert.ok(result.includes('Tên ingame: SteveMining99.'));"
+  },
+  {
+    "test": "T1.10 (F10 - Unified Internal Staff Notes): Allows MOD/SENIOR/ADMIN and flags internal note",
+    "lineNum": 276,
+    "code": "assert.equal(canViewInternal({ role: 'ADMIN' }), true);"
+  },
+  {
+    "test": "T1.10 (F10 - Unified Internal Staff Notes): Allows MOD/SENIOR/ADMIN and flags internal note",
+    "lineNum": 277,
+    "code": "assert.equal(canViewInternal({ role: 'SENIOR' }), true);"
+  },
+  {
+    "test": "T1.10 (F10 - Unified Internal Staff Notes): Allows MOD/SENIOR/ADMIN and flags internal note",
+    "lineNum": 278,
+    "code": "assert.equal(canViewInternal({ role: 'MOD' }), true);"
+  },
+  {
+    "test": "T1.10 (F10 - Unified Internal Staff Notes): Allows MOD/SENIOR/ADMIN and flags internal note",
+    "lineNum": 279,
+    "code": "assert.equal(canViewInternal({ role: 'VIEWER' }), false);"
+  },
+  {
+    "test": "T1.10 (F10 - Unified Internal Staff Notes): Allows MOD/SENIOR/ADMIN and flags internal note",
+    "lineNum": 288,
+    "code": "assert.equal(internalMessage.isInternal, true);"
+  },
+  {
+    "test": "T1.11 (F11 - Filterable Audit Logs & Inspector): Filters audit records by category and action",
+    "lineNum": 314,
+    "code": "assert.ok(ticketLogs.every((l) => l.action.startsWith('ticket.')));"
+  },
+  {
+    "test": "T1.11 (F11 - Filterable Audit Logs & Inspector): Filters audit records by category and action",
+    "lineNum": 315,
+    "code": "assert.ok(ticketLogs.some((l) => l.action === 'ticket.create'));"
+  },
+  {
+    "test": "T1.12 (F12 - SmartLearn Multi-Stage Quality Gates): Validates good candidate and produces SHA-256 fingerprint",
+    "lineNum": 326,
+    "code": "assert.equal(result.isValid, true);"
+  },
+  {
+    "test": "T1.12 (F12 - SmartLearn Multi-Stage Quality Gates): Validates good candidate and produces SHA-256 fingerprint",
+    "lineNum": 327,
+    "code": "assert.equal(result.rejectionReason, null);"
+  },
+  {
+    "test": "T1.12 (F12 - SmartLearn Multi-Stage Quality Gates): Validates good candidate and produces SHA-256 fingerprint",
+    "lineNum": 328,
+    "code": "assert.equal(typeof result.fingerprint, 'string');"
+  },
+  {
+    "test": "T1.12 (F12 - SmartLearn Multi-Stage Quality Gates): Validates good candidate and produces SHA-256 fingerprint",
+    "lineNum": 329,
+    "code": "assert.equal(result.fingerprint.length, 64);"
+  },
+  {
+    "test": "T1.13 (F13 - High-Precision Semantic/Hybrid Retrieval): BM25 ranks relevant article first",
+    "lineNum": 349,
+    "code": "assert.ok(ranked.length > 0);"
+  },
+  {
+    "test": "T1.13 (F13 - High-Precision Semantic/Hybrid Retrieval): BM25 ranks relevant article first",
+    "lineNum": 350,
+    "code": "assert.equal(ranked[0].id, 'kb_skyblock_donate');"
+  },
+  {
+    "test": "T1.13 (F13 - High-Precision Semantic/Hybrid Retrieval): BM25 ranks relevant article first",
+    "lineNum": 351,
+    "code": "assert.ok(ranked[0].score > 0);"
+  },
+  {
+    "test": "T1.14 (F14 - Anti-Hallucination & Strict Grounding Guardrails): Validates grounded claims without hallucinations",
+    "lineNum": 365,
+    "code": "assert.equal(check.isValid, true);"
+  },
+  {
+    "test": "T1.14 (F14 - Anti-Hallucination & Strict Grounding Guardrails): Validates grounded claims without hallucinations",
+    "lineNum": 366,
+    "code": "assert.equal(check.violations.length, 0);"
+  },
+  {
+    "test": "T1.15 (F15 - Discord REST Resilience): Successful request records 0 failures and closed circuit",
+    "lineNum": 377,
+    "code": "assert.equal(result.sent, true);"
+  },
+  {
+    "test": "T1.15 (F15 - Discord REST Resilience): Successful request records 0 failures and closed circuit",
+    "lineNum": 379,
+    "code": "assert.equal(status.state, 'CLOSED');"
+  },
+  {
+    "test": "T1.15 (F15 - Discord REST Resilience): Successful request records 0 failures and closed circuit",
+    "lineNum": 380,
+    "code": "assert.equal(status.failureRate, 0);"
+  },
+  {
+    "test": "T1.16 (F16 - Anti-Raid & Multi-Level Rate Limiting): Allows nominal ticket creation and acquires button lock",
+    "lineNum": 386,
+    "code": "assert.equal(rateLimit.allowed, true);"
+  },
+  {
+    "test": "T1.16 (F16 - Anti-Raid & Multi-Level Rate Limiting): Allows nominal ticket creation and acquires button lock",
+    "lineNum": 387,
+    "code": "assert.equal(rateLimit.retryAfterSeconds, 0);"
+  },
+  {
+    "test": "T1.16 (F16 - Anti-Raid & Multi-Level Rate Limiting): Allows nominal ticket creation and acquires button lock",
+    "lineNum": 391,
+    "code": "assert.equal(lock.acquired, true);"
+  },
+  {
+    "test": "T1.17 (F17 - Structured Health & Telemetry): Health check returns healthy subsystems and telemetry is leak-free",
+    "lineNum": 397,
+    "code": "assert.ok(['healthy', 'degraded'].includes(health.payload.status));"
+  },
+  {
+    "test": "T1.17 (F17 - Structured Health & Telemetry): Health check returns healthy subsystems and telemetry is leak-free",
+    "lineNum": 398,
+    "code": "assert.ok(health.payload.components.database);"
+  },
+  {
+    "test": "T1.17 (F17 - Structured Health & Telemetry): Health check returns healthy subsystems and telemetry is leak-free",
+    "lineNum": 399,
+    "code": "assert.ok(health.payload.components.memory);"
+  },
+  {
+    "test": "T1.17 (F17 - Structured Health & Telemetry): Health check returns healthy subsystems and telemetry is leak-free",
+    "lineNum": 402,
+    "code": "assert.ok(telemetry.telemetry.process);"
+  },
+  {
+    "test": "T1.17 (F17 - Structured Health & Telemetry): Health check returns healthy subsystems and telemetry is leak-free",
+    "lineNum": 403,
+    "code": "assert.ok(telemetry.telemetry.database);"
+  },
+  {
+    "test": "T1.17 (F17 - Structured Health & Telemetry): Health check returns healthy subsystems and telemetry is leak-free",
+    "lineNum": 404,
+    "code": "assert.equal(assertNoLeaks(telemetry), true);"
+  },
+  {
+    "test": "T2.01 (F1 - Migration Ranh Giới): Option.slaResolutionMinutes allows NULL, GuildConfig enforces default",
+    "lineNum": 421,
+    "code": "assert.equal(opt.slaResolutionMinutes, null);"
+  },
+  {
+    "test": "T2.01 (F1 - Migration Ranh Giới): Option.slaResolutionMinutes allows NULL, GuildConfig enforces default",
+    "lineNum": 425,
+    "code": "assert.ok(gc.slaResolutionMinutes >= 0);"
+  },
+  {
+    "test": "T2.02 (F2 - SLA Vi Phạm Kép & Trôi Thời Gian): Detects dual breach, freezes closed ticket response drift",
+    "lineNum": 443,
+    "code": "assert.equal(sla.isResponseBreached, true);"
+  },
+  {
+    "test": "T2.02 (F2 - SLA Vi Phạm Kép & Trôi Thời Gian): Detects dual breach, freezes closed ticket response drift",
+    "lineNum": 444,
+    "code": "assert.equal(sla.isResolutionBreached, true);"
+  },
+  {
+    "test": "T2.02 (F2 - SLA Vi Phạm Kép & Trôi Thời Gian): Detects dual breach, freezes closed ticket response drift",
+    "lineNum": 445,
+    "code": "assert.equal(sla.isBreached, true);"
+  },
+  {
+    "test": "T2.02 (F2 - SLA Vi Phạm Kép & Trôi Thời Gian): Detects dual breach, freezes closed ticket response drift",
+    "lineNum": 446,
+    "code": "assert.equal(sla.isDualBreached, true);"
+  },
+  {
+    "test": "T2.02 (F2 - SLA Vi Phạm Kép & Trôi Thời Gian): Detects dual breach, freezes closed ticket response drift",
+    "lineNum": 447,
+    "code": "assert.equal(sla.urgencyLevel, 'breached');"
+  },
+  {
+    "test": "T2.02 (F2 - SLA Vi Phạm Kép & Trôi Thời Gian): Detects dual breach, freezes closed ticket response drift",
+    "lineNum": 457,
+    "code": "assert.equal(closedSla.isResponseBreached, false, 'Closed ticket should calculate response deadline against closedAt, not now');"
+  },
+  {
+    "test": "T2.02 (F2 - SLA Vi Phạm Kép & Trôi Thời Gian): Detects dual breach, freezes closed ticket response drift",
+    "lineNum": 461,
+    "code": "assert.equal(emptySla.isBreached, false);"
+  },
+  {
+    "test": "T2.02 (F2 - SLA Vi Phạm Kép & Trôi Thời Gian): Detects dual breach, freezes closed ticket response drift",
+    "lineNum": 462,
+    "code": "assert.equal(emptySla.urgencyLevel, 'safe');"
+  },
+  {
+    "test": "T2.03 (F3 - Countdown Ticket Đã Đóng & Ngày Không Hợp Lệ): Handles closed breach & invalid dates gracefully",
+    "lineNum": 475,
+    "code": "assert.ok(display.responseLine.includes('Quá hạn'));"
+  },
+  {
+    "test": "T2.03 (F3 - Countdown Ticket Đã Đóng & Ngày Không Hợp Lệ): Handles closed breach & invalid dates gracefully",
+    "lineNum": 476,
+    "code": "assert.ok(display.resolutionLine.includes('Đã đóng'));"
+  },
+  {
+    "test": "T2.03 (F3 - Countdown Ticket Đã Đóng & Ngày Không Hợp Lệ): Handles closed breach & invalid dates gracefully",
+    "lineNum": 481,
+    "code": "assert.equal(corruptDisplay.isBreached, false);"
+  },
+  {
+    "test": "T2.03 (F3 - Countdown Ticket Đã Đóng & Ngày Không Hợp Lệ): Handles closed breach & invalid dates gracefully",
+    "lineNum": 482,
+    "code": "assert.equal(corruptDisplay.text, null);"
+  },
+  {
+    "test": "T2.04 (F4 - Escalation Bỏ Qua Ticket Ưu Tiên Cao & Đã Claim): Verifies exclusion filters",
+    "lineNum": 489,
+    "code": "assert.deepEqual(whereClause.priority, { not: 'urgent' }, 'Must exclude tickets already marked urgent');"
+  },
+  {
+    "test": "T2.04 (F4 - Escalation Bỏ Qua Ticket Ưu Tiên Cao & Đã Claim): Verifies exclusion filters",
+    "lineNum": 490,
+    "code": "assert.equal(whereClause.claimerId, null, 'Must exclude tickets already claimed by staff');"
+  },
+  {
+    "test": "T2.04 (F4 - Escalation Bỏ Qua Ticket Ưu Tiên Cao & Đã Claim): Verifies exclusion filters",
+    "lineNum": 491,
+    "code": "assert.equal(whereClause.lastEscalatedAt, null, 'Must exclude tickets already escalated');"
+  },
+  {
+    "test": "T2.05 (F5 - SLA Analytics Khi Không Có Dữ Liệu): Returns 100% compliance on empty dataset",
+    "lineNum": 501,
+    "code": "assert.equal(futureAnalytics.totalTickets, 0);"
+  },
+  {
+    "test": "T2.05 (F5 - SLA Analytics Khi Không Có Dữ Liệu): Returns 100% compliance on empty dataset",
+    "lineNum": 502,
+    "code": "assert.equal(futureAnalytics.complianceRate, 100);"
+  },
+  {
+    "test": "T2.05 (F5 - SLA Analytics Khi Không Có Dữ Liệu): Returns 100% compliance on empty dataset",
+    "lineNum": 503,
+    "code": "assert.equal(futureAnalytics.avgResponseMinutes, 0);"
+  },
+  {
+    "test": "T2.05 (F5 - SLA Analytics Khi Không Có Dữ Liệu): Returns 100% compliance on empty dataset",
+    "lineNum": 504,
+    "code": "assert.equal(futureAnalytics.avgResolutionMinutes, 0);"
+  },
+  {
+    "test": "T2.06 (F6 - Nhân Sự Quá Tải & Nhân Sự Không Hoạt Động): Correct shift status assignments",
+    "lineNum": 511,
+    "code": "assert.equal(idleActive, 0);"
+  },
+  {
+    "test": "T2.06 (F6 - Nhân Sự Quá Tải & Nhân Sự Không Hoạt Động): Correct shift status assignments",
+    "lineNum": 516,
+    "code": "assert.ok(busyActive >= 5);"
+  },
+  {
+    "test": "T2.06 (F6 - Nhân Sự Quá Tải & Nhân Sự Không Hoạt Động): Correct shift status assignments",
+    "lineNum": 518,
+    "code": "assert.equal(shiftStatus, 'busy');"
+  },
+  {
+    "test": "T2.07 (F7 - Xung Đột Chuyển Mục & Chuyển Trạng Thái Sai): Defensive validation rejects invalid moves",
+    "lineNum": 547,
+    "code": "assert.equal(closedMove.status, 'invalid_state');"
+  },
+  {
+    "test": "T2.07 (F7 - Xung Đột Chuyển Mục & Chuyển Trạng Thái Sai): Defensive validation rejects invalid moves",
+    "lineNum": 557,
+    "code": "assert.equal(sameMove.status, 'same_option');"
+  },
+  {
+    "test": "T2.07 (F7 - Xung Đột Chuyển Mục & Chuyển Trạng Thái Sai): Defensive validation rejects invalid moves",
+    "lineNum": 566,
+    "code": "assert.equal(nonExistentMove.status, 'target_not_found');"
+  },
+  {
+    "test": "T2.08 (F8 - Command Center Xử Lý Chỉ Số Cực Trị): Avoids division by zero and handles extreme values",
+    "lineNum": 571,
+    "code": "assert.equal(zeroTicketsCompliance, 100);"
+  },
+  {
+    "test": "T2.08 (F8 - Command Center Xử Lý Chỉ Số Cực Trị): Avoids division by zero and handles extreme values",
+    "lineNum": 574,
+    "code": "assert.ok(Number.isFinite(hugeResolutionTimeMinutes));"
+  },
+  {
+    "test": "T2.08 (F8 - Command Center Xử Lý Chỉ Số Cực Trị): Avoids division by zero and handles extreme values",
+    "lineNum": 575,
+    "code": "assert.ok(!Number.isNaN(hugeResolutionTimeMinutes));"
+  },
+  {
+    "test": "T2.09 (F9 - Phòng Thủ Mass-Mention & Prototype Pollution): Neutralizes mentions and rejects prototype tags",
+    "lineNum": 582,
+    "code": "assert.ok(!cleaned.includes('@everyone'));"
+  },
+  {
+    "test": "T2.09 (F9 - Phòng Thủ Mass-Mention & Prototype Pollution): Neutralizes mentions and rejects prototype tags",
+    "lineNum": 583,
+    "code": "assert.ok(!cleaned.includes('@here'));"
+  },
+  {
+    "test": "T2.09 (F9 - Phòng Thủ Mass-Mention & Prototype Pollution): Neutralizes mentions and rejects prototype tags",
+    "lineNum": 584,
+    "code": "assert.ok(cleaned.includes('@\\u200beveryone'));"
+  },
+  {
+    "test": "T2.09 (F9 - Phòng Thủ Mass-Mention & Prototype Pollution): Neutralizes mentions and rejects prototype tags",
+    "lineNum": 585,
+    "code": "assert.ok(cleaned.includes('@\\u200bhere'));"
+  },
+  {
+    "test": "T2.09 (F9 - Phòng Thủ Mass-Mention & Prototype Pollution): Neutralizes mentions and rejects prototype tags",
+    "lineNum": 596,
+    "code": "assert.equal(interpolated.trim(), '');"
+  },
+  {
+    "test": "T2.09 (F9 - Phòng Thủ Mass-Mention & Prototype Pollution): Neutralizes mentions and rejects prototype tags",
+    "lineNum": 597,
+    "code": "assert.equal(Object.prototype.polluted, undefined);"
+  },
+  {
+    "test": "T2.09 (F9 - Phòng Thủ Mass-Mention & Prototype Pollution): Neutralizes mentions and rejects prototype tags",
+    "lineNum": 598,
+    "code": "assert.equal(Object.prototype.isAdmin, undefined);"
+  },
+  {
+    "test": "T2.09 (F9 - Phòng Thủ Mass-Mention & Prototype Pollution): Neutralizes mentions and rejects prototype tags",
+    "lineNum": 602,
+    "code": "assert.equal(preserved, '{unrecognizedCustomTag}');"
+  },
+  {
+    "test": "T2.10 (F10 - Phân Quyền Ghi Chú Nội Bộ Cực Nghiêm): Rejects VIEWER and unauthenticated actors",
+    "lineNum": 606,
+    "code": "assert.equal(canViewInternal({ role: 'VIEWER' }), false);"
+  },
+  {
+    "test": "T2.10 (F10 - Phân Quyền Ghi Chú Nội Bộ Cực Nghiêm): Rejects VIEWER and unauthenticated actors",
+    "lineNum": 607,
+    "code": "assert.equal(canViewInternal({ role: 'user' }), false);"
+  },
+  {
+    "test": "T2.10 (F10 - Phân Quyền Ghi Chú Nội Bộ Cực Nghiêm): Rejects VIEWER and unauthenticated actors",
+    "lineNum": 608,
+    "code": "assert.equal(canViewInternal(null), false);"
+  },
+  {
+    "test": "T2.10 (F10 - Phân Quyền Ghi Chú Nội Bộ Cực Nghiêm): Rejects VIEWER and unauthenticated actors",
+    "lineNum": 609,
+    "code": "assert.equal(canViewInternal(undefined), false);"
+  },
+  {
+    "test": "T2.11 (F11 - Kẹp Biên Giới Hạn Audit Logs): Clamps limit to 200 and defaults page to 1",
+    "lineNum": 615,
+    "code": "assert.equal(effectiveLimit, 200);"
+  },
+  {
+    "test": "T2.11 (F11 - Kẹp Biên Giới Hạn Audit Logs): Clamps limit to 200 and defaults page to 1",
+    "lineNum": 619,
+    "code": "assert.equal(effectivePage, 1);"
+  },
+  {
+    "test": "T2.12 (F12 - Đánh Rớt Ứng Viên Tri Thức Không Đạt Chuẩn): Rejects PII, too short, procrastination, duplicates",
+    "lineNum": 626,
+    "code": "assert.ok(scrubbed.includes('[CREDIT_CARD]'));"
+  },
+  {
+    "test": "T2.12 (F12 - Đánh Rớt Ứng Viên Tri Thức Không Đạt Chuẩn): Rejects PII, too short, procrastination, duplicates",
+    "lineNum": 627,
+    "code": "assert.ok(scrubbed.includes('[REDACTED]'));"
+  },
+  {
+    "test": "T2.12 (F12 - Đánh Rớt Ứng Viên Tri Thức Không Đạt Chuẩn): Rejects PII, too short, procrastination, duplicates",
+    "lineNum": 628,
+    "code": "assert.ok(!scrubbed.includes('4532-1234-5678-9014'));"
+  },
+  {
+    "test": "T2.12 (F12 - Đánh Rớt Ứng Viên Tri Thức Không Đạt Chuẩn): Rejects PII, too short, procrastination, duplicates",
+    "lineNum": 629,
+    "code": "assert.ok(!scrubbed.includes('secret123'));"
+  },
+  {
+    "test": "T2.12 (F12 - Đánh Rớt Ứng Viên Tri Thức Không Đạt Chuẩn): Rejects PII, too short, procrastination, duplicates",
+    "lineNum": 634,
+    "code": "assert.equal(shortValidation.isValid, false);"
+  },
+  {
+    "test": "T2.12 (F12 - Đánh Rớt Ứng Viên Tri Thức Không Đạt Chuẩn): Rejects PII, too short, procrastination, duplicates",
+    "lineNum": 635,
+    "code": "assert.equal(shortValidation.rejectionReason, 'QUESTION_TOO_SHORT');"
+  },
+  {
+    "test": "T2.12 (F12 - Đánh Rớt Ứng Viên Tri Thức Không Đạt Chuẩn): Rejects PII, too short, procrastination, duplicates",
+    "lineNum": 644,
+    "code": "assert.equal(lazyValidation.isValid, false);"
+  },
+  {
+    "test": "T2.12 (F12 - Đánh Rớt Ứng Viên Tri Thức Không Đạt Chuẩn): Rejects PII, too short, procrastination, duplicates",
+    "lineNum": 645,
+    "code": "assert.equal(lazyValidation.rejectionReason, 'PROCRASTINATION_ANSWER');"
+  },
+  {
+    "test": "T2.12 (F12 - Đánh Rớt Ứng Viên Tri Thức Không Đạt Chuẩn): Rejects PII, too short, procrastination, duplicates",
+    "lineNum": 659,
+    "code": "assert.equal(dupValidation.isValid, false);"
+  },
+  {
+    "test": "T2.12 (F12 - Đánh Rớt Ứng Viên Tri Thức Không Đạt Chuẩn): Rejects PII, too short, procrastination, duplicates",
+    "lineNum": 660,
+    "code": "assert.equal(dupValidation.rejectionReason, 'DUPLICATE');"
+  },
+  {
+    "test": "T2.13 (F13 - Cô Lập Cụm Máy Chủ Triệt Để): Zero score for mismatched cluster and handles stopwords gracefully",
+    "lineNum": 675,
+    "code": "assert.equal(survivalRanked.length, 0);"
+  },
+  {
+    "test": "T2.13 (F13 - Cô Lập Cụm Máy Chủ Triệt Để): Zero score for mismatched cluster and handles stopwords gracefully",
+    "lineNum": 679,
+    "code": "assert.ok(Array.isArray(stopwordRanked));"
+  },
+  {
+    "test": "T2.14 (F14 - Chặn Đứng Ảo Tưởng & Lệnh Không Được Phép): Flags hallucinated slash commands & unauthorized URLs",
+    "lineNum": 688,
+    "code": "assert.equal(checkCmd.isValid, false);"
+  },
+  {
+    "test": "T2.14 (F14 - Chặn Đứng Ảo Tưởng & Lệnh Không Được Phép): Flags hallucinated slash commands & unauthorized URLs",
+    "lineNum": 689,
+    "code": "assert.ok(checkCmd.violations.some((v) => v.includes('unsupported_command:/hack_op_unlimited')));"
+  },
+  {
+    "test": "T2.14 (F14 - Chặn Đứng Ảo Tưởng & Lệnh Không Được Phép): Flags hallucinated slash commands & unauthorized URLs",
+    "lineNum": 694,
+    "code": "assert.equal(checkUrl.isValid, false);"
+  },
+  {
+    "test": "T2.14 (F14 - Chặn Đứng Ảo Tưởng & Lệnh Không Được Phép): Flags hallucinated slash commands & unauthorized URLs",
+    "lineNum": 695,
+    "code": "assert.ok(checkUrl.violations.some((v) => v.includes('unsupported_url:http://free-rank-giveaway.ru')));"
+  },
+  {
+    "test": "T2.15 (F15 - Ngắt Mạch Circuit Breaker Khi Lỗi Dồn Dập): Trips OPEN after consecutive failures and fails fast",
+    "lineNum": 703,
+    "code": "await assert.rejects("
+  },
+  {
+    "test": "T2.15 (F15 - Ngắt Mạch Circuit Breaker Khi Lỗi Dồn Dập): Trips OPEN after consecutive failures and fails fast",
+    "lineNum": 719,
+    "code": "assert.equal(status.state, 'OPEN');"
+  },
+  {
+    "test": "T2.15 (F15 - Ngắt Mạch Circuit Breaker Khi Lỗi Dồn Dập): Trips OPEN after consecutive failures and fails fast",
+    "lineNum": 722,
+    "code": "await assert.rejects("
+  },
+  {
+    "test": "T2.16 (F16 - Kích Hoạt Khóa Anti-Raid & Chống Click Đúp): Enforces guild lockdown and in-flight button lock",
+    "lineNum": 745,
+    "code": "assert.equal(raidLocked.isRaidLocked, true);"
+  },
+  {
+    "test": "T2.16 (F16 - Kích Hoạt Khóa Anti-Raid & Chống Click Đúp): Enforces guild lockdown and in-flight button lock",
+    "lineNum": 746,
+    "code": "assert.equal(raidLocked.allowed, false);"
+  },
+  {
+    "test": "T2.16 (F16 - Kích Hoạt Khóa Anti-Raid & Chống Click Đúp): Enforces guild lockdown and in-flight button lock",
+    "lineNum": 747,
+    "code": "assert.ok(raidLocked.retryAfterSeconds > 0);"
+  },
+  {
+    "test": "T2.16 (F16 - Kích Hoạt Khóa Anti-Raid & Chống Click Đúp): Enforces guild lockdown and in-flight button lock",
+    "lineNum": 752,
+    "code": "assert.equal(lock1.acquired, true);"
+  },
+  {
+    "test": "T2.16 (F16 - Kích Hoạt Khóa Anti-Raid & Chống Click Đúp): Enforces guild lockdown and in-flight button lock",
+    "lineNum": 755,
+    "code": "assert.equal(lock2.acquired, false);"
+  },
+  {
+    "test": "T2.16 (F16 - Kích Hoạt Khóa Anti-Raid & Chống Click Đúp): Enforces guild lockdown and in-flight button lock",
+    "lineNum": 756,
+    "code": "assert.equal(lock2.reason, 'IN_FLIGHT');"
+  },
+  {
+    "test": "T2.17 (F17 - Phát Hiện Cơ Sở Dữ Liệu Sập & Zero-Leak Telemetry): Reports down DB and detects leaked secrets",
+    "lineNum": 771,
+    "code": "assert.equal(health.statusCode, 503);"
+  },
+  {
+    "test": "T2.17 (F17 - Phát Hiện Cơ Sở Dữ Liệu Sập & Zero-Leak Telemetry): Reports down DB and detects leaked secrets",
+    "lineNum": 772,
+    "code": "assert.equal(health.payload.status, 'unhealthy');"
+  },
+  {
+    "test": "T2.17 (F17 - Phát Hiện Cơ Sở Dữ Liệu Sập & Zero-Leak Telemetry): Reports down DB and detects leaked secrets",
+    "lineNum": 773,
+    "code": "assert.equal(health.payload.components.database.status, 'down');"
+  },
+  {
+    "test": "T2.17 (F17 - Phát Hiện Cơ Sở Dữ Liệu Sập & Zero-Leak Telemetry): Reports down DB and detects leaked secrets",
+    "lineNum": 776,
+    "code": "assert.throws("
+  },
+  {
+    "test": "T2.17 (F17 - Phát Hiện Cơ Sở Dữ Liệu Sập & Zero-Leak Telemetry): Reports down DB and detects leaked secrets",
+    "lineNum": 780,
+    "code": "assert.throws("
+  },
+  {
+    "test": "3.1 Chuyển mục ticket (F7) tác động tức thì lên SLA Engine & Countdown (F2 + F3)",
+    "lineNum": 830,
+    "code": "assert.equal(slaBefore.isResolutionBreached, false);"
+  },
+  {
+    "test": "3.1 Chuyển mục ticket (F7) tác động tức thì lên SLA Engine & Countdown (F2 + F3)",
+    "lineNum": 831,
+    "code": "assert.equal(slaBefore.resolutionRemainingMinutes, 150);"
+  },
+  {
+    "test": "3.1 Chuyển mục ticket (F7) tác động tức thì lên SLA Engine & Countdown (F2 + F3)",
+    "lineNum": 842,
+    "code": "assert.equal(moveRes.status, 'ok');"
+  },
+  {
+    "test": "3.1 Chuyển mục ticket (F7) tác động tức thì lên SLA Engine & Countdown (F2 + F3)",
+    "lineNum": 846,
+    "code": "assert.equal(slaAfter.isResolutionBreached, true);"
+  },
+  {
+    "test": "3.1 Chuyển mục ticket (F7) tác động tức thì lên SLA Engine & Countdown (F2 + F3)",
+    "lineNum": 847,
+    "code": "assert.equal(slaAfter.urgencyLevel, 'breached');"
+  },
+  {
+    "test": "3.1 Chuyển mục ticket (F7) tác động tức thì lên SLA Engine & Countdown (F2 + F3)",
+    "lineNum": 851,
+    "code": "assert.ok(display.resolutionLine.includes('Quá hạn'));"
+  },
+  {
+    "test": "3.2 Chuyển ticket (F7) kèm ghi chú nội bộ (F10) & dấu vết Audit Logs (F11)",
+    "lineNum": 905,
+    "code": "assert.equal(moveRes.status, 'ok');"
+  },
+  {
+    "test": "3.2 Chuyển ticket (F7) kèm ghi chú nội bộ (F10) & dấu vết Audit Logs (F11)",
+    "lineNum": 922,
+    "code": "assert.equal(auditTrail.length, 2);"
+  },
+  {
+    "test": "3.2 Chuyển ticket (F7) kèm ghi chú nội bộ (F10) & dấu vết Audit Logs (F11)",
+    "lineNum": 923,
+    "code": "assert.equal(auditTrail[0].action, 'ticket.internal_message');"
+  },
+  {
+    "test": "3.2 Chuyển ticket (F7) kèm ghi chú nội bộ (F10) & dấu vết Audit Logs (F11)",
+    "lineNum": 924,
+    "code": "assert.equal(auditTrail[1].action, 'ticket.move');"
+  },
+  {
+    "test": "3.2 Chuyển ticket (F7) kèm ghi chú nội bộ (F10) & dấu vết Audit Logs (F11)",
+    "lineNum": 927,
+    "code": "assert.equal(canViewInternal({ role: 'VIEWER' }), false);"
+  },
+  {
+    "test": "3.2 Chuyển ticket (F7) kèm ghi chú nội bộ (F10) & dấu vết Audit Logs (F11)",
+    "lineNum": 928,
+    "code": "assert.equal(canViewInternal({ role: 'SENIOR' }), true);"
+  },
+  {
+    "test": "3.3 Macro động (F9) kết hợp dữ liệu form & chuyển mục (F7)",
+    "lineNum": 962,
+    "code": "assert.ok(resBefore.includes('ProBuilderVN'));"
+  },
+  {
+    "test": "3.3 Macro động (F9) kết hợp dữ liệu form & chuyển mục (F7)",
+    "lineNum": 963,
+    "code": "assert.ok(resBefore.includes('bộ phận Hỗ trợ chung'));"
+  },
+  {
+    "test": "3.3 Macro động (F9) kết hợp dữ liệu form & chuyển mục (F7)",
+    "lineNum": 964,
+    "code": "assert.ok(resBefore.includes('Không gãy block sau khi đặt'));"
+  },
+  {
+    "test": "3.3 Macro động (F9) kết hợp dữ liệu form & chuyển mục (F7)",
+    "lineNum": 975,
+    "code": "assert.equal(moveRes.status, 'ok');"
+  },
+  {
+    "test": "3.3 Macro động (F9) kết hợp dữ liệu form & chuyển mục (F7)",
+    "lineNum": 984,
+    "code": "assert.ok(resAfter.includes('ProBuilderVN'));"
+  },
+  {
+    "test": "3.3 Macro động (F9) kết hợp dữ liệu form & chuyển mục (F7)",
+    "lineNum": 985,
+    "code": "assert.ok(resAfter.includes('bộ phận Kỹ thuật Minecraft'));"
+  },
+  {
+    "test": "3.4 Chuỗi tri thức AI khép kín: Học tự động (F12) -> Xếp hạng (F13) -> Chống ảo tưởng (F14)",
+    "lineNum": 997,
+    "code": "assert.ok(!scrubbedAnswer.includes('secretPass123'));"
+  },
+  {
+    "test": "3.4 Chuỗi tri thức AI khép kín: Học tự động (F12) -> Xếp hạng (F13) -> Chống ảo tưởng (F14)",
+    "lineNum": 998,
+    "code": "assert.ok(scrubbedAnswer.includes('[REDACTED]'));"
+  },
+  {
+    "test": "3.4 Chuỗi tri thức AI khép kín: Học tự động (F12) -> Xếp hạng (F13) -> Chống ảo tưởng (F14)",
+    "lineNum": 1006,
+    "code": "assert.equal(validation.isValid, true);"
+  },
+  {
+    "test": "3.4 Chuỗi tri thức AI khép kín: Học tự động (F12) -> Xếp hạng (F13) -> Chống ảo tưởng (F14)",
+    "lineNum": 1018,
+    "code": "assert.equal(ranked.length, 1);"
+  },
+  {
+    "test": "3.4 Chuỗi tri thức AI khép kín: Học tự động (F12) -> Xếp hạng (F13) -> Chống ảo tưởng (F14)",
+    "lineNum": 1019,
+    "code": "assert.equal(ranked[0].id, 'kb_survival_connect');"
+  },
+  {
+    "test": "3.4 Chuỗi tri thức AI khép kín: Học tự động (F12) -> Xếp hạng (F13) -> Chống ảo tưởng (F14)",
+    "lineNum": 1024,
+    "code": "assert.equal(guardrail.isValid, true);"
+  },
+  {
+    "test": "3.4 Chuỗi tri thức AI khép kín: Học tự động (F12) -> Xếp hạng (F13) -> Chống ảo tưởng (F14)",
+    "lineNum": 1025,
+    "code": "assert.equal(guardrail.violations.length, 0);"
+  },
+  {
+    "test": "3.4 Chuỗi tri thức AI khép kín: Học tự động (F12) -> Xếp hạng (F13) -> Chống ảo tưởng (F14)",
+    "lineNum": 1029,
+    "code": "assert.equal(skyblockRanked.length, 0, 'Must not retrieve survival articles for skyblock cluster query');"
+  },
+  {
+    "test": "3.5 Phòng vệ Anti-Raid (F16) bảo vệ Database & hiển thị Telemetry (F17)",
+    "lineNum": 1050,
+    "code": "assert.ok(blockedAttempts.length >= 2, 'Raid burst must intercept excess attempts');"
+  },
+  {
+    "test": "3.5 Phòng vệ Anti-Raid (F16) bảo vệ Database & hiển thị Telemetry (F17)",
+    "lineNum": 1054,
+    "code": "assert.ok(['healthy', 'degraded'].includes(health.payload.status));"
+  },
+  {
+    "test": "3.5 Phòng vệ Anti-Raid (F16) bảo vệ Database & hiển thị Telemetry (F17)",
+    "lineNum": 1055,
+    "code": "assert.ok(['ok', 'degraded'].includes(health.payload.components.database.status));"
+  },
+  {
+    "test": "3.5 Phòng vệ Anti-Raid (F16) bảo vệ Database & hiển thị Telemetry (F17)",
+    "lineNum": 1059,
+    "code": "assert.equal(assertNoLeaks(telemetry), true);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1073,
+    "code": "assert.ok(['healthy', 'degraded'].includes(initialHealth.payload.status));"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1075,
+    "code": "assert.equal(assertNoLeaks(initialTelemetry), true);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1080,
+    "code": "assert.equal(rateCheck.allowed, true);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1121,
+    "code": "assert.equal(ticket.status, 'open');"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1128,
+    "code": "assert.equal(searchResults.length, 0);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1137,
+    "code": "assert.equal(groundedTriage.sufficient, false);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1138,
+    "code": "assert.equal(groundedTriage.needsHuman, true);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1142,
+    "code": "assert.equal(initialSla.isBreached, false);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1143,
+    "code": "assert.ok(['safe', 'warning'].includes(initialSla.urgencyLevel));"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1146,
+    "code": "assert.ok(slaDisplay.responseLine.includes('<t:'));"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1147,
+    "code": "assert.equal(slaDisplay.isBreached, false);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1156,
+    "code": "assert.equal(claimRes.status, 'ok');"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1169,
+    "code": "assert.equal(internalNote.isInternal, true);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1170,
+    "code": "assert.equal(canViewInternal({ role: 'VIEWER' }), false);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1171,
+    "code": "assert.equal(canViewInternal({ role: 'MOD' }), true);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1180,
+    "code": "assert.ok(macroOutput.includes('Xin chào AliceVN (AliceVN)'));"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1181,
+    "code": "assert.ok(macroOutput.includes('nhân viên BobMod đã tiếp nhận mã giao dịch MOMO-2026-9911.'));"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1189,
+    "code": "assert.ok(updatedAfterReply.firstResponseAt);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1199,
+    "code": "assert.equal(moveResult.status, 'ok');"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1200,
+    "code": "assert.equal(moveResult.ticket.optionId, optBilling.id);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1201,
+    "code": "assert.equal(moveResult.ticket.moveCount, 1);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1215,
+    "code": "assert.equal(escalationCheck.id, ticket.id);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1226,
+    "code": "assert.equal(closeResult.status, 'ok');"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1233,
+    "code": "assert.equal(finalSla.isBreached, false);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1234,
+    "code": "assert.equal(finalSla.isResolutionBreached, false);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1235,
+    "code": "assert.equal(finalSla.isResponseBreached, false);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1244,
+    "code": "assert.equal(solutionValidation.isValid, true);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1245,
+    "code": "assert.equal(typeof solutionValidation.fingerprint, 'string');"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1251,
+    "code": "assert.ok(auditRecords.length >= 1);"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1254,
+    "code": "assert.ok(['healthy', 'degraded'].includes(finalHealth.payload.status));"
+  },
+  {
+    "test": "4.1 Complete 11-step Real-World Ticket Lifecycle connecting F1 to F17",
+    "lineNum": 1257,
+    "code": "assert.equal(assertNoLeaks(finalTelemetry), true);"
+  }
+]

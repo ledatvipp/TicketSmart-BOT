@@ -7,9 +7,13 @@ import { sendChannelMessage, getChannelMessages, deleteChannelMessage } from '..
 import { join } from 'path';
 import { decodeImageDataUrl, publicAssetUrl, saveImmutableImage } from '../../lib/media.js';
 import { ValidationError, cleanDiscordId, cleanHttpUrl, cleanString } from '../security/validation.js';
-import { getAiProviderStatus, validateOpenRouterModel } from '../../intelligence/aiProvider.js';
+import { getAiProviderStatus, validateOpenRouterModel, validateMiniMaxModel } from '../../intelligence/aiProvider.js';
+import { DEFAULT_AI_CHAT_CONFIG, DEFAULT_CONVERSATION_LEARNING_CONFIG, normalizeAiChatConfig, normalizeConversationLearningConfig } from '../../intelligence/support-config.js';
+import { DEFAULT_MODERATION_CONFIG, normalizeModerationConfig } from '../../moderation/config.js';
 import { mergeClusters } from '../../clusters/clusterCatalog.js';
 import { DEFAULT_CHAT_LEVEL_CONFIG, parseChatLevelConfig, serializeChatLevelConfig } from '../../services/chatLevelService.js';
+import { DEFAULT_SERVER_IP_CONFIG, normalizeServerIpConfig, readServerIpConfig } from '../../serverip/config.js';
+import { CLOSED_RETENTION_HOURS_RANGE } from '../../services/closedTicketCleanup.js';
 
 const CONFIG_UPLOADS_DIR = join(process.cwd(), 'uploads/config');
 const CONFIG_MEDIA_FIELDS = ['embedThumbnail', 'embedImage', 'embedAuthorIcon', 'embedFooterIcon'];
@@ -38,8 +42,8 @@ async function normalizeConfigMedia(data, req) {
 
 
 const DEFAULT_CONFIG = {
-  embedTitle: '🎮 Hệ Thống Hỗ Trợ Ticket',
-  embedDesc: 'Chào mừng bạn đến với hệ thống hỗ trợ!\n\nChọn loại yêu cầu hỗ trợ phù hợp bên dưới để tạo ticket.\nStaff của chúng tôi sẽ phản hồi sớm nhất có thể!\n\n⏰ Thời gian phản hồi: 15-30 phút trong giờ cao điểm',
+  embedTitle: '🎫 HỖ TRỢ!',
+  embedDesc: 'Bạn gặp vấn đề trong game hoặc cần hỗ trợ?\nĐừng lo! Đội ngũ Staff luôn sẵn sàng giúp bạn nhanh chóng & tận tình 💙\n\nHãy chọn loại ticket phù hợp bên dưới và mô tả vấn đề của bạn nhé!\n\n**⏰ Thời gian phản hồi**\n- 🔥 Giờ cao điểm: 1 – 4 tiếng\n- 🕐 Giờ thường: Trong vòng 24 giờ\n\n**⚠️ Lưu ý nhỏ**\n- Mỗi người chỉ nên tạo 1 ticket\n- Đừng spam để tránh bị xử lý\n- Mô tả càng chi tiết → hỗ trợ càng nhanh 🚀',
   embedColor: '#5865F2',
   embedFooter: '🎮 Game Server Support System',
   selectPlaceholder: '📋 Chọn loại hỗ trợ...',
@@ -56,7 +60,14 @@ const DEFAULT_CONFIG = {
   dmOnTicketCreate: true,
   dmMessage: '✅ Ticket **#{ticketNum}** của bạn đã được tạo!\nVào {channel} để xem và mô tả vấn đề.',
   aiProvider: 'openrouter',
-  openRouterModel: 'google/gemma-4-26b-a4b-it:free',
+  aiAdminOnly: true,
+  miniMaxModel: 'MiniMax-M3',
+  miniMaxThinkingEnabled: false,
+  miniMaxMaxCompletionTokens: 4096,
+  aiChatConfig: JSON.stringify(DEFAULT_AI_CHAT_CONFIG),
+  conversationLearningConfig: JSON.stringify(DEFAULT_CONVERSATION_LEARNING_CONFIG),
+  moderationConfig: JSON.stringify(DEFAULT_MODERATION_CONFIG),
+  openRouterModel: 'qwen/qwen3.7-flash',
   openRouterAnswerModel: '',
   openRouterTriageModel: '',
   openRouterEmbeddingModel: 'openai/text-embedding-3-small',
@@ -64,7 +75,7 @@ const DEFAULT_CONFIG = {
   openRouterReasoningEffort: 'low',
   smartSupportEnabled: false,
   smartSupportChannelIds: '',
-  smartMentionOnly: false,
+  smartMentionOnly: true,
   smartCooldownSeconds: 15,
   smartRuleThreshold: 0.72,
   smartAiThreshold: 0.82,
@@ -85,7 +96,7 @@ const DEFAULT_CONFIG = {
   smartConversationEnabled: true,
   smartConversationTtlMinutes: 15,
   smartMaxContextMessages: 6,
-  smartClarificationEnabled: true,
+  smartClarificationEnabled: false,
   smartClarificationThreshold: 0.62,
   smartMultiIntentEnabled: true,
   smartMaxIntents: 2,
@@ -133,17 +144,60 @@ const DEFAULT_CONFIG = {
   smartLearnConflictThreshold: 0.70,
   smartLearnReviewIntervalDays: 90,
   chatLevelConfig: JSON.stringify(DEFAULT_CHAT_LEVEL_CONFIG),
+  serverIpConfig: JSON.stringify(DEFAULT_SERVER_IP_CONFIG),
+  closedTicketRetentionHours: 0,
+  slaUrgentMinutes: 60,
+  slaHighMinutes: 240,
+  slaNormalMinutes: 720,
+  slaResolutionMinutes: 4320,
 };
 
 function publicConfig(config) {
-  return { ...config, chatLevelConfig: parseChatLevelConfig(config.chatLevelConfig) };
+  return { ...config, chatLevelConfig: parseChatLevelConfig(config.chatLevelConfig),
+    aiChatConfig: normalizeAiChatConfig(config.aiChatConfig),
+    conversationLearningConfig: normalizeConversationLearningConfig(config.conversationLearningConfig),
+    moderationConfig: normalizeModerationConfig(config.moderationConfig),
+    serverIpConfig: readServerIpConfig(config.serverIpConfig) };
 }
 
-function normalizeSmartConfig(data) {
+export function normalizeSmartConfig(data) {
+  if (data.aiAdminOnly !== undefined && typeof data.aiAdminOnly !== 'boolean') throw new ValidationError('aiAdminOnly phải là boolean');
+  for (const [key, normalize] of [['aiChatConfig', normalizeAiChatConfig], ['conversationLearningConfig', normalizeConversationLearningConfig], ['moderationConfig', normalizeModerationConfig]]) {
+    if (data[key] !== undefined) {
+      try {
+        const value = typeof data[key] === 'string' ? JSON.parse(data[key]) : data[key];
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Cấu hình phải là object JSON');
+        data[key] = JSON.stringify(normalize(value));
+      }
+      catch (error) { throw new ValidationError(`${key}: ${error.message}`); }
+    }
+  }
+  if (data.miniMaxModel !== undefined) {
+    try { data.miniMaxModel = validateMiniMaxModel(data.miniMaxModel); }
+    catch (error) { throw new ValidationError(error.message); }
+  }
+  if (data.miniMaxThinkingEnabled !== undefined && typeof data.miniMaxThinkingEnabled !== 'boolean') throw new ValidationError('miniMaxThinkingEnabled phải là boolean');
+  if (data.miniMaxMaxCompletionTokens !== undefined) {
+    const value = Number(data.miniMaxMaxCompletionTokens);
+    if (!Number.isInteger(value) || value < 256 || value > 32768) throw new ValidationError('Ngân sách MiniMax phải từ 256 đến 32768 token');
+    data.miniMaxMaxCompletionTokens = value;
+  }
   if (data.chatLevelConfig !== undefined) data.chatLevelConfig = serializeChatLevelConfig(data.chatLevelConfig);
+  if (data.serverIpConfig !== undefined) {
+    try { data.serverIpConfig = JSON.stringify(normalizeServerIpConfig(data.serverIpConfig)); }
+    catch (error) { throw new ValidationError(`serverIpConfig: ${error.message}`); }
+  }
+  if (data.closedTicketRetentionHours !== undefined) {
+    const hours = Number(data.closedTicketRetentionHours);
+    if (!Number.isInteger(hours) || hours < CLOSED_RETENTION_HOURS_RANGE[0] || hours > CLOSED_RETENTION_HOURS_RANGE[1]) {
+      throw new ValidationError(`Thời gian giữ kênh ticket đã đóng phải từ ${CLOSED_RETENTION_HOURS_RANGE[0]} đến ${CLOSED_RETENTION_HOURS_RANGE[1]} giờ (0 = tắt)`);
+    }
+    data.closedTicketRetentionHours = hours;
+  }
   if (data.aiProvider !== undefined) {
-    if (String(data.aiProvider || '').trim() !== 'openrouter') throw new ValidationError('Hiện tại AI provider chỉ hỗ trợ OpenRouter');
-    data.aiProvider = 'openrouter';
+    const provider = String(data.aiProvider || '').trim().toLowerCase();
+    if (!['openrouter', 'minimax'].includes(provider)) throw new ValidationError('AI provider phải là openrouter hoặc minimax');
+    data.aiProvider = provider;
   }
   for (const key of ['openRouterModel', 'openRouterAnswerModel', 'openRouterTriageModel', 'openRouterEmbeddingModel']) {
     if (data[key] === undefined) continue;
@@ -284,6 +338,23 @@ function normalizeSmartConfig(data) {
   }
   if (data.smartLearnReviewIntervalDays !== undefined) {
     data.smartLearnReviewIntervalDays = Math.min(730, Math.max(7, Number.parseInt(data.smartLearnReviewIntervalDays, 10) || 90));
+  }
+  const slaBounds = {
+    slaUrgentMinutes: [5, 10080, 'SLA Urgent phải từ 5 đến 10080 phút'],
+    slaHighMinutes: [10, 20160, 'SLA High phải từ 10 đến 20160 phút'],
+    slaNormalMinutes: [15, 43200, 'SLA Normal phải từ 15 đến 43200 phút'],
+    slaResolutionMinutes: [60, 86400, 'SLA Resolution phải từ 60 đến 86400 phút'],
+    defaultAutoCloseHours: [0, 8760, 'Thời gian tự đóng phải từ 0 đến 8760 giờ'],
+    defaultAutoEscalateMinutes: [0, 43200, 'Thời gian tự leo thang phải từ 0 đến 43200 phút'],
+  };
+  for (const [key, [min, max, message]] of Object.entries(slaBounds)) {
+    if (data[key] !== undefined) {
+      const value = Number(data[key]);
+      if (!Number.isInteger(value) || value < min || value > max) {
+        throw new ValidationError(message);
+      }
+      data[key] = value;
+    }
   }
   return data;
 }
@@ -543,6 +614,13 @@ export const getConfig = async (req, res) => {
 
 export const updateConfig = async (req, res) => {
   try {
+    if (
+      req.body?.aiAdminOnly !== undefined &&
+      req.user?.role !== 'ADMIN' &&
+      !(req.authKind === 'bot' && req.user?.claimedAdmin === true)
+    ) {
+      return res.status(403).json({ success: false, message: 'Chỉ admin được thay đổi chính sách AI quản trị.' });
+    }
     const guildId = process.env.GUILD_ID;
     if (!guildId) return res.status(400).json({ success: false, message: 'Thiếu guildId' });
 
@@ -553,7 +631,8 @@ export const updateConfig = async (req, res) => {
       'ticketTitle', 'ticketDesc', 'ticketGuidance', 'ticketFooter', 'ticketColor',
       'ticketShowType', 'ticketShowCreator', 'ticketShowTime', 'ticketShowGuide',
       'deleteSetupMessages', 'dmOnTicketCreate', 'dmMessage',
-      'aiProvider', 'openRouterModel', 'openRouterAnswerModel', 'openRouterTriageModel',
+      'aiProvider', 'aiAdminOnly', 'openRouterModel', 'openRouterAnswerModel', 'openRouterTriageModel',
+      'miniMaxModel', 'miniMaxThinkingEnabled', 'miniMaxMaxCompletionTokens', 'aiChatConfig', 'conversationLearningConfig', 'moderationConfig',
       'openRouterEmbeddingModel', 'openRouterReasoningEnabled', 'openRouterReasoningEffort',
       'smartSupportEnabled', 'smartSupportChannelIds', 'smartMentionOnly',
       'smartCooldownSeconds', 'smartRuleThreshold', 'smartAiThreshold', 'smartAiEnabled',
@@ -578,7 +657,9 @@ export const updateConfig = async (req, res) => {
       'smartLearnMaxCandidatesPerHour', 'smartLearnNotifyUser', 'smartLearnCreateFromNegativeVote',
       'smartLearnFromResolvedTickets', 'smartLearnMinLearningScore', 'smartLearnMinSourceDiversity',
       'smartLearnConflictThreshold', 'smartLearnReviewIntervalDays',
-      'chatLevelConfig',
+      'chatLevelConfig', 'serverIpConfig', 'closedTicketRetentionHours',
+      'slaUrgentMinutes', 'slaHighMinutes', 'slaNormalMinutes', 'slaResolutionMinutes',
+      'defaultAutoCloseHours', 'defaultAutoEscalateMinutes',
     ];
     const updateData = {};
     for (const key of allowed) if (req.body[key] !== undefined) updateData[key] = req.body[key];
@@ -613,6 +694,13 @@ export const updateConfig = async (req, res) => {
 };
 export const publishSetupMessage = async (req, res) => {
   try {
+    if (
+      req.body?.aiAdminOnly !== undefined &&
+      req.user?.role !== 'ADMIN' &&
+      !(req.authKind === 'bot' && req.user?.claimedAdmin === true)
+    ) {
+      return res.status(403).json({ success: false, message: 'Chỉ admin được thay đổi chính sách AI quản trị.' });
+    }
     const guildId = process.env.GUILD_ID;
     
     // Auto-save if config payload was sent with the publish request
@@ -624,7 +712,8 @@ export const publishSetupMessage = async (req, res) => {
         'ticketTitle', 'ticketDesc', 'ticketGuidance', 'ticketFooter', 'ticketColor',
         'ticketShowType', 'ticketShowCreator', 'ticketShowTime', 'ticketShowGuide',
         'deleteSetupMessages', 'dmOnTicketCreate', 'dmMessage',
-        'aiProvider', 'openRouterModel', 'openRouterAnswerModel', 'openRouterTriageModel',
+      'aiProvider', 'aiAdminOnly', 'openRouterModel', 'openRouterAnswerModel', 'openRouterTriageModel',
+        'miniMaxModel', 'miniMaxThinkingEnabled', 'miniMaxMaxCompletionTokens', 'aiChatConfig', 'conversationLearningConfig', 'moderationConfig',
         'openRouterEmbeddingModel', 'openRouterReasoningEnabled', 'openRouterReasoningEffort',
         'smartSupportEnabled', 'smartSupportChannelIds', 'smartMentionOnly',
         'smartCooldownSeconds', 'smartRuleThreshold', 'smartAiThreshold', 'smartAiEnabled',
@@ -649,7 +738,7 @@ export const publishSetupMessage = async (req, res) => {
       'smartLearnMaxCandidatesPerHour', 'smartLearnNotifyUser', 'smartLearnCreateFromNegativeVote',
       'smartLearnFromResolvedTickets', 'smartLearnMinLearningScore', 'smartLearnMinSourceDiversity',
       'smartLearnConflictThreshold', 'smartLearnReviewIntervalDays',
-      'chatLevelConfig',
+      'chatLevelConfig', 'serverIpConfig', 'closedTicketRetentionHours',
       ];
       const updateData = {};
       for (const key of allowed) if (req.body[key] !== undefined) updateData[key] = req.body[key];

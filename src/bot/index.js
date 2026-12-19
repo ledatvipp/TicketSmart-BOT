@@ -4,12 +4,25 @@
 // ========================
 
 import 'dotenv/config';
-import { Client, GatewayIntentBits, Collection, Partials } from 'discord.js';
+import { Client, GatewayIntentBits, Collection, Partials, Options } from 'discord.js';
 import { readdir } from 'fs/promises';
 import { join, dirname } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import logger from './utils/logger.js';
 import { createEventHandler, loadCommandModules, logRuntimeError } from './utils/runtime.js';
+import { stopChatGamesScheduler } from './jobs/chatGames.js';
+import { stopModerationScheduler } from './jobs/moderation.js';
+import { stopAiSupportRuntime } from './handlers/ai-support-handler.js';
+import { startMeetingScheduler, stopMeetingScheduler } from './jobs/meetingScheduler.js';
+import { stopAllMeetingRecordings } from './services/meetingVoiceRecorder.js';
+import { startChangelogScheduler, stopChangelogScheduler } from './jobs/changelogScheduler.js';
+import { startGiveawayScheduler, stopGiveawayScheduler } from './jobs/giveawayScheduler.js';
+import { startHeartbeat, stopHeartbeat } from './jobs/heartbeat.js';
+import { registerMeetingHandlers } from './handlers/meetingInteractionHandler.js';
+import { registerChangelogHandlers } from './handlers/changelogInteractionHandler.js';
+import { registerCommunityHandlers } from './handlers/communityInteractionHandler.js';
+import { registerControlHandlers } from './handlers/controlInteractionHandler.js';
+import { registerFaqHandlers } from './commands/faq.js';
 import { validateEnv } from '../lib/env.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -27,7 +40,7 @@ try {
 }
 
 // ========================
-// Khởi tạo Discord Client
+// Khởi tạo Discord Client (Giới hạn Cache & Auto-Sweeper chống tràn RAM khi chạy lâu dài)
 // ========================
 const client = new Client({
   intents: [
@@ -35,11 +48,48 @@ const client = new Client({
     GatewayIntentBits.GuildMessages,    // Đọc tin nhắn
     GatewayIntentBits.MessageContent,   // Đọc nội dung tin nhắn (cần enable trong Developer Portal)
     GatewayIntentBits.GuildMembers,     // Xem danh sách members
+    GatewayIntentBits.GuildModeration,
+    GatewayIntentBits.GuildVoiceStates, // Xem trạng thái voice phục vụ điểm danh
   ],
   partials: [
     Partials.Channel,   // Xử lý DM channels
     Partials.Message,   // Xử lý partial messages
   ],
+  makeCache: Options.cacheWithLimits({
+    ...Options.DefaultMakeCacheSettings,
+    MessageManager: 50,                 // Chỉ giữ tối đa 50 tin nhắn gần nhất mỗi kênh trong RAM
+    ReactionManager: 0,
+    ReactionUserManager: 0,
+    StageInstanceManager: 0,
+    GuildScheduledEventManager: 0,
+    AutoModerationRuleManager: 0,
+  }),
+  sweepers: {
+    ...Options.DefaultSweeperSettings,
+    messages: {
+      interval: 300,                    // Dọn cache tin nhắn mỗi 5 phút
+      lifetime: 600,                    // Xóa tin nhắn khỏi RAM sau 10 phút
+    },
+    threads: {
+      interval: 900,                    // Dọn thread đã lưu trữ mỗi 15 phút
+      lifetime: 3600,
+    },
+  },
+});
+
+// Đăng ký router xử lý tương tác cuộc họp, changelog, góp ý, giftcode, control center & faq (Buttons & Modals)
+registerMeetingHandlers(client);
+registerChangelogHandlers(client);
+registerCommunityHandlers(client);
+registerControlHandlers(client);
+registerFaqHandlers(client);
+
+// Khởi chạy Schedulers khi bot sẵn sàng
+client.once('ready', () => {
+  startMeetingScheduler(client);
+  startChangelogScheduler(client);
+  startGiveawayScheduler();
+  startHeartbeat(client);
 });
 
 // Collection để lưu commands
@@ -112,12 +162,28 @@ process.on('uncaughtException', (error) => {
 // Xử lý khi process bị kill (Ctrl+C)
 process.on('SIGINT', () => {
   logger.info('Bot đang tắt...');
+  stopHeartbeat();
+  stopMeetingScheduler();
+  stopAllMeetingRecordings();
+  stopChangelogScheduler();
+  stopGiveawayScheduler();
+  stopChatGamesScheduler();
+  stopModerationScheduler();
+  stopAiSupportRuntime();
   client.destroy();
   process.exit(0);
 });
 
 process.on('SIGTERM', () => {
   logger.info('Bot đang tắt (SIGTERM)...');
+  stopHeartbeat();
+  stopMeetingScheduler();
+  stopAllMeetingRecordings();
+  stopChangelogScheduler();
+  stopGiveawayScheduler();
+  stopChatGamesScheduler();
+  stopModerationScheduler();
+  stopAiSupportRuntime();
   client.destroy();
   process.exit(0);
 });

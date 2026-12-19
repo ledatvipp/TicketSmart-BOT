@@ -1,13 +1,13 @@
 import { createSafeRouter } from '../security/router.js';
 import { getClusters, createCluster, updateCluster, deleteCluster, toggleCluster } from '../controllers/clusterController.js';
-import { requireAuth } from '../middleware/auth.js';
 import { botOrAuth } from '../middleware/botOrAuth.js';
-import { requirePermission, requirePermissionOrBot } from '../security/policy.js';
+import { requireBotAdminClaim } from '../middleware/botPrivilege.js';
+import { requirePermissionOrBot } from '../security/policy.js';
 
 const router = createSafeRouter();
 router.get('/', botOrAuth, requirePermissionOrBot('ticket.view'), getClusters);
-router.post('/', requireAuth, requirePermission('cluster.manage'), createCluster);
-router.put('/:id', requireAuth, requirePermission('cluster.manage'), updateCluster);
-router.delete('/:id', requireAuth, requirePermission('cluster.manage'), deleteCluster);
-router.patch('/:id/toggle', requireAuth, requirePermission('cluster.manage'), toggleCluster);
+router.post('/', botOrAuth, requirePermissionOrBot('cluster.manage'), requireBotAdminClaim, createCluster);
+router.put('/:id', botOrAuth, requirePermissionOrBot('cluster.manage'), requireBotAdminClaim, updateCluster);
+router.delete('/:id', botOrAuth, requirePermissionOrBot('cluster.manage'), requireBotAdminClaim, deleteCluster);
+router.patch('/:id/toggle', botOrAuth, requirePermissionOrBot('cluster.manage'), requireBotAdminClaim, toggleCluster);
 export default router;

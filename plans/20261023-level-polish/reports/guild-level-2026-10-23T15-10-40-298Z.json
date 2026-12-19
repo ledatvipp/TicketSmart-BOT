@@ -1,0 +1,134 @@
+{
+  "mode": "dry-run",
+  "at": "2026-10-23T15:10:40.302Z",
+  "guild": {
+    "id": "1390328557040828569",
+    "name": "IS7MC COMMINITY"
+  },
+  "databaseFile": "C:\\Users\\hp\\IdeaProjects\\Discord\\discord-bot-production\\prisma\\data.db",
+  "previousConfigHash": "a4d0f0eb87fed960b9f1819efda1cd7935b4f665fdd3872149260986d11e96da",
+  "plan": {
+    "guildId": "1390328557040828569",
+    "channelId": "1509925929722445864",
+    "verifiedRoleId": "1543196526946291783",
+    "tierRoles": [
+      {
+        "minLevel": 1,
+        "name": "Level • Đồng",
+        "color": 10506797,
+        "permissions": "0",
+        "roleId": null,
+        "action": "create"
+      },
+      {
+        "minLevel": 5,
+        "name": "Level • Bạc",
+        "color": 12632256,
+        "permissions": "0",
+        "roleId": null,
+        "action": "create"
+      },
+      {
+        "minLevel": 15,
+        "name": "Level • Vàng",
+        "color": 16766720,
+        "permissions": "0",
+        "roleId": null,
+        "action": "create"
+      },
+      {
+        "minLevel": 30,
+        "name": "Level • Bạch Kim",
+        "color": 65535,
+        "permissions": "0",
+        "roleId": null,
+        "action": "create"
+      },
+      {
+        "minLevel": 50,
+        "name": "Level • Kim Cương",
+        "color": 2003199,
+        "permissions": "0",
+        "roleId": null,
+        "action": "create"
+      },
+      {
+        "minLevel": 75,
+        "name": "Level • Huyền Thoại",
+        "color": 16729344,
+        "permissions": "0",
+        "roleId": null,
+        "action": "create"
+      }
+    ],
+    "config": {
+      "version": 1,
+      "enabled": true,
+      "requiredVerifiedRoleIds": [
+        "1543196526946291783"
+      ],
+      "allowedChannelIds": [
+        "1509925929722445864"
+      ],
+      "xpPerMessage": 20,
+      "minContentLength": 10,
+      "cooldownSeconds": 60,
+      "similarityWindow": 10,
+      "similarityThreshold": 0.7,
+      "profanityTerms": [
+        "đm",
+        "dmm",
+        "dcm",
+        "vcl",
+        "clm",
+        "fuck",
+        "shit",
+        "bitch"
+      ],
+      "profanityXpMultiplier": 0.5,
+      "levelRoles": [],
+      "rewardSpins": 0,
+      "rewardMilestones": [],
+      "minecraftServiceId": "default",
+      "maxRewardAttempts": 12,
+      "rewardRetryBaseSeconds": 60,
+      "announcementEnabled": true,
+      "announcementChannelId": "1509925929722445864",
+      "imageEnabled": true,
+      "accentColor": "#5865F2",
+      "adminRoleIds": [],
+      "globalXpMultiplier": 1,
+      "roleMultipliers": [],
+      "streakBonusEnabled": true,
+      "chatGames": {
+        "enabled": false,
+        "channelId": null,
+        "fallbackChannelName": "chat-chung",
+        "intervalMinMinutes": 25,
+        "intervalMaxMinutes": 35,
+        "answerWindowSeconds": 60,
+        "bonusExperienceMin": 50,
+        "bonusExperienceMax": 60,
+        "categories": [
+          "minecraft",
+          "vietnam",
+          "arithmetic"
+        ],
+        "noRepeatWindow": 10,
+        "maxAttemptsPerUser": 5,
+        "attemptCooldownSeconds": 1,
+        "requireVerifiedRole": true,
+        "announceExpiredAnswer": true,
+        "leaderboardLimit": 10
+      }
+    },
+    "financialRewards": "disabled until Minecraft authority is configured"
+  },
+  "forbiddenActions": [
+    "member role assignment",
+    "messages",
+    "XP reset",
+    "reward grants",
+    "role reorder"
+  ]
+}

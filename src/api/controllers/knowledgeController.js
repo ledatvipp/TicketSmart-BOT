@@ -129,7 +129,8 @@ async function syncAliases(tx, articleId, aliases) {
 
 async function indexArticle(article, force = false) {
   try {
-    const patch = await buildEmbeddingPatch(article, { force });
+    const config = await prisma.guildConfig.findUnique({ where: { guildId: process.env.GUILD_ID } });
+    const patch = await buildEmbeddingPatch(article, { force, config: config || {} });
     if (!patch) return article;
     return await prisma.knowledgeArticle.update({ where: { id: article.id }, data: patch });
   } catch (error) {
@@ -385,7 +386,7 @@ export async function deleteKnowledgeAlias(req, res) {
   }
 }
 
-async function performSearch(query, { limit = 5, threshold = 0.2, useEmbeddings = true, clusterKey = null, evidenceMinScore = 0.50, evidenceMinTopGap = 0.04, freshnessDays = 180 } = {}) {
+async function performSearch(query, { config = {}, limit = 5, threshold = 0.2, useEmbeddings = true, clusterKey = null, evidenceMinScore = 0.50, evidenceMinTopGap = 0.04, freshnessDays = 180 } = {}) {
   const now = new Date();
   const allArticles = await prisma.knowledgeArticle.findMany({
     where: {
@@ -409,6 +410,7 @@ async function performSearch(query, { limit = 5, threshold = 0.2, useEmbeddings 
     limit: Math.min(50, limit * 3),
     threshold: Math.max(0, threshold * 0.7),
     useEmbeddings,
+    config,
   });
   result.results = result.results
     .map((item) => ({ ...item, score: item.score * (0.72 + qualityFrom(item) * 0.28) }))
@@ -425,7 +427,9 @@ export async function previewKnowledgeSearch(req, res) {
   try {
     const query = String(req.query.q || '').trim().slice(0, 1500);
     if (!query) return res.status(400).json({ success: false, message: 'Thiếu câu tìm kiếm' });
+    const config = await prisma.guildConfig.findUnique({ where: { guildId: process.env.GUILD_ID } });
     const result = await performSearch(query, {
+      config: config || {},
       limit: Math.min(10, Number(req.query.limit) || 5),
       threshold: Math.max(0, Math.min(1, Number(req.query.threshold) || 0.2)),
       useEmbeddings: req.query.embeddings !== 'false',
@@ -444,8 +448,9 @@ export async function searchKnowledgeForBot(req, res) {
     if (!query) return res.status(400).json({ success: false, message: 'Thiếu query' });
     const config = await prisma.guildConfig.findUnique({ where: { guildId: process.env.GUILD_ID } });
     const result = await performSearch(query, {
+      config: config || {},
       limit: Math.min(5, Math.max(1, Number(req.query.limit) || config?.smartKnowledgeMaxResults || 3)),
-      threshold: Math.max(0, Math.min(1, Number(req.query.threshold) || config?.smartKnowledgeThreshold || 0.3)),
+      threshold: Math.max(0, Math.min(1, req.query.threshold !== undefined && Number.isFinite(Number(req.query.threshold)) ? Number(req.query.threshold) : config?.smartKnowledgeThreshold ?? 0.3)),
       useEmbeddings: req.query.embeddings !== 'false',
       clusterKey: req.query.clusterKey ? String(req.query.clusterKey) : null,
       evidenceMinScore: Number(config?.smartEvidenceMinScore) || 0.50,
@@ -479,7 +484,8 @@ export async function reindexKnowledge(req, res) {
       } catch { failed += 1; }
     }
     await logAudit({ action: 'knowledge.reindex', actorId: req.user.discordId, actorName: req.user.username, metadata: { total: articles.length, indexed, failed } });
-    res.json({ success: true, data: { total: articles.length, indexed, failed, embeddingConfigured: await embeddingProviderReady() } });
+    const config = await prisma.guildConfig.findUnique({ where: { guildId: process.env.GUILD_ID } });
+    res.json({ success: true, data: { total: articles.length, indexed, failed, embeddingConfigured: await embeddingProviderReady(config || {}) } });
   } catch (error) {
     console.error(`[KNOWLEDGE REINDEX ${req.requestId || '-'}]`, error);
     res.status(500).json({ success: false, message: 'Không reindex được knowledge', requestId: req.requestId });

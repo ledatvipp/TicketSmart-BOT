@@ -3,7 +3,7 @@ import { prisma } from '../../lib/db.js';
 import { emit } from '../../lib/realtime.js';
 import { logAudit } from '../../lib/audit.js';
 import { MessageActorType, persistTicketMessage } from '../../services/messageService.js';
-import { canViewInternal, findAccessibleTicket } from '../security/policy.js';
+import { actorFromRequest, canViewInternal, findAccessibleTicket } from '../security/policy.js';
 import {
   cleanBoolean, cleanDate, cleanDiscordId, cleanHttpUrl, cleanId, cleanInteger, cleanString,
   ValidationError,
@@ -74,18 +74,34 @@ export async function appendMessages(req, res) {
       : [];
     const staffIds = new Set(staffRows.map((staff) => staff.discordId));
     if (ticket.claimerId) staffIds.add(ticket.claimerId);
+    const watcherIds = new Set(
+      String(ticket.watchers || '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean)
+    );
 
-    const actorTypeFor = (message) => {
+    const actorTypeFor = (message, rawInput = {}) => {
       if (message.isInternal) return MessageActorType.INTERNAL;
       if (message.isBot) return MessageActorType.BOT;
       if (message.authorId === ticket.creatorId) return MessageActorType.USER;
-      if (staffIds.has(message.authorId)) return MessageActorType.STAFF;
+      if (rawInput?.isStaff === true || staffIds.has(message.authorId)) return MessageActorType.STAFF;
+      // Trong kênh Ticket riêng tư, bất kỳ thành viên nào khác ngoài người tạo ticket (và không nằm trong danh sách watcher khách)
+      // nhắn tin phản hồi đều là Admin / Staff hỗ trợ -> tính ngay First Response SLA!
+      if (!watcherIds.has(message.authorId)) return MessageActorType.STAFF;
       return MessageActorType.OTHER;
     };
 
+    const rawByDiscordId = new Map(
+      rawMessages
+        .filter((m) => m && m.discordMessageId)
+        .map((m) => [String(m.discordMessageId), m])
+    );
+
     const inserted = [];
     for (const data of [...normalized].sort((a, b) => a.timestamp - b.timestamp)) {
-      const result = await persistTicketMessage(data, { actorType: actorTypeFor(data) });
+      const rawInput = rawByDiscordId.get(String(data.discordMessageId)) || {};
+      const result = await persistTicketMessage(data, { actorType: actorTypeFor(data, rawInput) });
       if (result.inserted && result.message) inserted.push(result.message);
     }
     if (inserted.length === 0) return res.json({ success: true, data: { inserted: 0 } });
@@ -134,21 +150,30 @@ export async function addInternalMessage(req, res) {
     const ticket = await findAccessibleTicket({ id: ticketId, user: req.user });
     if (!ticket) return res.status(404).json({ success: false, message: 'Không tìm thấy ticket' });
     const content = cleanString(req.body?.content, { min: 1, max: 5000, allowEmpty: false });
+    const actor = actorFromRequest(req);
     const persisted = await persistTicketMessage({
       ticketId,
-      authorId: req.user.discordId,
-      authorName: req.user.username,
-      authorAvatar: req.user.avatar || null,
-      isBot: false,
+      authorId: actor.discordId,
+      authorName: actor.username,
+      authorAvatar: req.user?.avatar || null,
+      isBot: actor.kind === 'bot',
       isInternal: true,
       content,
       attachments: '[]',
       timestamp: new Date(),
     }, { actorType: MessageActorType.INTERNAL });
     const message = persisted.message;
+    await prisma.ticket.update({
+      where: { id: ticketId },
+      data: { note: content },
+    });
     await logAudit({
-      action: 'ticket.internal_message', actorId: req.user.discordId, actorName: req.user.username,
-      actorKind: 'user', ticketId, metadata: { length: content.length },
+      action: 'ticket.internal_message',
+      actorId: actor.discordId,
+      actorName: actor.username,
+      actorKind: actor.kind,
+      ticketId,
+      metadata: { length: content.length },
     });
     emit(`ticket:${ticketId}:message`, { ...message, optionId: ticket.optionId, attachments: [] });
     res.status(201).json({ success: true, data: { ...message, attachments: [] } });

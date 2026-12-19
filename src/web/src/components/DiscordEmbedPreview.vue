@@ -1,6 +1,5 @@
 <script setup>
 import { computed } from 'vue';
-import { normalizeImageUrl } from '../utils/safeContent';
 
 const props = defineProps({
   // Embed config
@@ -45,11 +44,6 @@ const descHtml = computed(() => replace(props.description));
 const footerHtml = computed(() => replace(props.footer));
 const botInitial = computed(() => (props.botName || 'B')[0].toUpperCase());
 const embedBorderColor = computed(() => (!props.color || props.color === 'none') ? 'transparent' : props.color);
-const safeBotAvatar = computed(() => normalizeImageUrl(props.botAvatar));
-const safeThumbnail = computed(() => normalizeImageUrl(props.thumbnail));
-const safeImage = computed(() => normalizeImageUrl(props.image));
-const safeAuthorIcon = computed(() => normalizeImageUrl(props.authorIcon));
-const safeFooterIcon = computed(() => normalizeImageUrl(props.footerIcon));
 
 const now = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
 
@@ -65,7 +59,7 @@ function processedFields() {
 <template>
   <div class="discord-frame">
     <div class="discord-msg">
-      <img v-if="safeBotAvatar" :src="safeBotAvatar" class="discord-avatar" alt="" />
+      <img v-if="botAvatar" :src="botAvatar" class="discord-avatar" alt="" />
       <div v-else class="discord-avatar">{{ botInitial }}</div>
 
       <div style="flex: 1; min-width: 0;">
@@ -78,13 +72,13 @@ function processedFields() {
         <div v-if="content" style="margin-bottom: 4px; white-space: pre-wrap;">{{ replace(content) }}</div>
 
         <div class="discord-embed" :style="{ borderLeftColor: embedBorderColor }">
-          <div v-if="safeAuthorIcon" class="discord-embed-author">
-            <img :src="safeAuthorIcon" class="discord-embed-author-icon" alt="" />
+          <div v-if="authorIcon" class="discord-embed-author">
+            <img :src="authorIcon" class="discord-embed-author-icon" alt="" />
             <span class="discord-embed-author-name">{{ titleHtml || 'Thông báo' }}</span>
           </div>
           <div v-else-if="titleHtml" class="discord-embed-title">{{ titleHtml }}</div>
 
-          <img v-if="safeThumbnail" :src="safeThumbnail" class="discord-embed-thumb" alt="" />
+          <img v-if="thumbnail" :src="thumbnail" class="discord-embed-thumb" alt="" />
 
           <div v-if="descHtml" class="discord-embed-desc">{{ descHtml }}</div>
 
@@ -98,10 +92,10 @@ function processedFields() {
             </div>
           </div>
 
-          <img v-if="safeImage" :src="safeImage" class="discord-embed-img" alt="" />
+          <img v-if="image" :src="image" class="discord-embed-img" alt="" />
 
           <div v-if="footerHtml" class="discord-embed-footer">
-            <img v-if="safeFooterIcon" :src="safeFooterIcon" class="discord-embed-footer-icon" alt="" />
+            <img v-if="footerIcon" :src="footerIcon" class="discord-embed-footer-icon" alt="" />
             <span>{{ footerHtml }}</span>
           </div>
         </div>

@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { prisma } from '../lib/db.js';
 import { ValidationError, cleanBoolean, cleanDiscordId, cleanInteger, cleanString, parseJsonObject } from '../api/security/validation.js';
 import { chatLevelAheadWhere, chatLevelRankOrderBy } from './chatLevelRankPolicy.js';
+import { RANK_TIERS, getRankTier } from './chatLevelTiers.js';
 
 export const DEFAULT_CHAT_LEVEL_CONFIG = Object.freeze({
   version: 1,
@@ -26,20 +27,45 @@ export const DEFAULT_CHAT_LEVEL_CONFIG = Object.freeze({
   imageEnabled: true,
   accentColor: '#5865F2',
   adminRoleIds: [],
+  globalXpMultiplier: 1.0,
+  roleMultipliers: [],
+  streakBonusEnabled: true,
+  happyHourEnabled: false,
+  happyHourStart: 20,
+  happyHourEnd: 22,
+  happyHourMultiplier: 2.0,
+  qualityBonusEnabled: true,
+  qualityBonusXp: 5,
+  dailyCapXp: 0,
+  chatGames: {
+    enabled: false,
+    channelId: null,
+    fallbackChannelName: 'chat-chung',
+    intervalMinMinutes: 25,
+    intervalMaxMinutes: 35,
+    answerWindowSeconds: 60,
+    bonusExperienceMin: 50,
+    bonusExperienceMax: 60,
+    categories: ['minecraft', 'vietnam', 'arithmetic'],
+    noRepeatWindow: 10,
+    maxAttemptsPerUser: 5,
+    attemptCooldownSeconds: 1,
+    requireVerifiedRole: true,
+    announceExpiredAnswer: true,
+    leaderboardLimit: 10,
+  },
 });
 
 const MAX_CONFIG_BYTES = 20_000;
 const DISCORD_ID = /^\d{15,22}$/;
 const MINECRAFT_SERVICE_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const MAX_REWARD_RETRY_SECONDS = 86_400;
-const PREPARED_RUNTIME_CONFIG = Symbol('preparedChatLevelRuntimeConfig');
-const profanityPatternCache = new WeakMap();
 // Discord dispatches message events concurrently. SQLite serializes writes, but an
 // absolute profile update still loses progress when two transactions read the same
 // profile first. Keep each guild/user award transition ordered in this bot process.
 const awardQueues = new Map();
 
-async function withAwardQueue(guildId, userId, operation) {
+export async function withChatAwardQueue(guildId, userId, operation) {
   const key = `${guildId}:${userId}`;
   const previous = awardQueues.get(key) || Promise.resolve();
   let release;
@@ -95,7 +121,143 @@ function profanityXpMultiplier(value) {
   return multiplier;
 }
 
-export function normalizeChatLevelConfig(value) {
+function roleMultipliers(value) {
+  const values = Array.isArray(value) ? value : [];
+  if (values.length > 50) throw new ValidationError('Role multipliers không được vượt quá 50 mục');
+  return values.map((item) => {
+    const roleId = cleanDiscordId(item?.roleId, 'Role multiplier roleId');
+    const multiplier = Number(item?.multiplier ?? 1.0);
+    if (!Number.isFinite(multiplier) || multiplier < 1.0 || multiplier > 5.0) {
+      throw new ValidationError('Hệ số nhân role multiplier phải từ 1.0 đến 5.0');
+    }
+    return { roleId, multiplier: Math.round(multiplier * 100) / 100 };
+  }).filter((item, index, self) => index === self.findIndex((t) => t.roleId === item.roleId));
+}
+
+function globalXpMultiplier(value) {
+  const multiplier = Number(value ?? DEFAULT_CHAT_LEVEL_CONFIG.globalXpMultiplier ?? 1.0);
+  if (!Number.isFinite(multiplier) || multiplier < 1.0 || multiplier > 5.0) {
+    throw new ValidationError('Hệ số nhân toàn cục globalXpMultiplier phải từ 1.0 đến 5.0');
+  }
+  return Math.round(multiplier * 100) / 100;
+}
+
+function happyHourMultiplierValue(value) {
+  const multiplier = Number(value ?? DEFAULT_CHAT_LEVEL_CONFIG.happyHourMultiplier ?? 2.0);
+  if (!Number.isFinite(multiplier) || multiplier < 1.0 || multiplier > 5.0) {
+    throw new ValidationError('Hệ số Giờ Vàng happyHourMultiplier phải từ 1.0 đến 5.0');
+  }
+  return Math.round(multiplier * 100) / 100;
+}
+
+function normalizeChatGamesConfig(value) {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  const categories = Array.isArray(source.categories) ? source.categories : DEFAULT_CHAT_LEVEL_CONFIG.chatGames.categories;
+  const allowedCategories = ['minecraft', 'vietnam', 'arithmetic', 'scramble'];
+  const normalizedCategories = [...new Set(categories.map((item) => String(item).trim().toLowerCase()))]
+    .filter((item) => allowedCategories.includes(item));
+  if (!normalizedCategories.length) throw new ValidationError('ChatGames cần ít nhất một chủ đề hợp lệ');
+  const minMinutes = cleanInteger(source.intervalMinMinutes ?? DEFAULT_CHAT_LEVEL_CONFIG.chatGames.intervalMinMinutes, {
+    min: 1, max: 1440, field: 'ChatGames intervalMinMinutes',
+  });
+  const maxMinutes = cleanInteger(source.intervalMaxMinutes ?? DEFAULT_CHAT_LEVEL_CONFIG.chatGames.intervalMaxMinutes, {
+    min: minMinutes, max: 1440, field: 'ChatGames intervalMaxMinutes',
+  });
+  const bonusMin = cleanInteger(source.bonusExperienceMin ?? DEFAULT_CHAT_LEVEL_CONFIG.chatGames.bonusExperienceMin, {
+    min: 1, max: 1000, field: 'ChatGames bonusExperienceMin',
+  });
+  const bonusMax = cleanInteger(source.bonusExperienceMax ?? DEFAULT_CHAT_LEVEL_CONFIG.chatGames.bonusExperienceMax, {
+    min: bonusMin, max: 1000, field: 'ChatGames bonusExperienceMax',
+  });
+  const channelId = source.channelId === null || source.channelId === undefined || source.channelId === ''
+    ? null : cleanDiscordId(source.channelId, 'ChatGames channel ID');
+  const fallbackChannelName = cleanString(source.fallbackChannelName ?? DEFAULT_CHAT_LEVEL_CONFIG.chatGames.fallbackChannelName, {
+    min: 1, max: 100, allowEmpty: false, field: 'ChatGames fallback channel',
+  });
+  return {
+    ...DEFAULT_CHAT_LEVEL_CONFIG.chatGames,
+    ...source,
+    enabled: cleanBoolean(source.enabled, DEFAULT_CHAT_LEVEL_CONFIG.chatGames.enabled),
+    channelId,
+    fallbackChannelName,
+    intervalMinMinutes: minMinutes,
+    intervalMaxMinutes: maxMinutes,
+    answerWindowSeconds: cleanInteger(source.answerWindowSeconds ?? DEFAULT_CHAT_LEVEL_CONFIG.chatGames.answerWindowSeconds, {
+      min: 10, max: 600, field: 'ChatGames answerWindowSeconds',
+    }),
+    bonusExperienceMin: bonusMin,
+    bonusExperienceMax: bonusMax,
+    categories: normalizedCategories,
+    noRepeatWindow: cleanInteger(source.noRepeatWindow ?? DEFAULT_CHAT_LEVEL_CONFIG.chatGames.noRepeatWindow, {
+      min: 0, max: 100, field: 'ChatGames noRepeatWindow',
+    }),
+    maxAttemptsPerUser: cleanInteger(source.maxAttemptsPerUser ?? DEFAULT_CHAT_LEVEL_CONFIG.chatGames.maxAttemptsPerUser, {
+      min: 1, max: 30, field: 'ChatGames maxAttemptsPerUser',
+    }),
+    attemptCooldownSeconds: cleanInteger(source.attemptCooldownSeconds ?? DEFAULT_CHAT_LEVEL_CONFIG.chatGames.attemptCooldownSeconds, {
+      min: 0, max: 30, field: 'ChatGames attemptCooldownSeconds',
+    }),
+    requireVerifiedRole: cleanBoolean(source.requireVerifiedRole, DEFAULT_CHAT_LEVEL_CONFIG.chatGames.requireVerifiedRole),
+    announceExpiredAnswer: cleanBoolean(source.announceExpiredAnswer, DEFAULT_CHAT_LEVEL_CONFIG.chatGames.announceExpiredAnswer),
+    leaderboardLimit: cleanInteger(source.leaderboardLimit ?? DEFAULT_CHAT_LEVEL_CONFIG.chatGames.leaderboardLimit, {
+      min: 1, max: 20, field: 'ChatGames leaderboardLimit',
+    }),
+  };
+}
+
+export { RANK_TIERS, getRankTier };
+
+export function calculateMemberMultiplier(memberRoleIds = [], config = {}) {
+  let multiplier = Number(config.globalXpMultiplier ?? 1.0);
+  if (!Number.isFinite(multiplier) || multiplier < 1.0) multiplier = 1.0;
+
+  const roleMultipliersList = Array.isArray(config.roleMultipliers) ? config.roleMultipliers : [];
+  let bestRoleMultiplier = 1.0;
+  if (Array.isArray(memberRoleIds) && memberRoleIds.length && roleMultipliersList.length) {
+    const roleSet = new Set(memberRoleIds.map(String));
+    for (const item of roleMultipliersList) {
+      if (item?.roleId && roleSet.has(String(item.roleId))) {
+        const val = Number(item.multiplier);
+        if (Number.isFinite(val) && val > bestRoleMultiplier) {
+          bestRoleMultiplier = val;
+        }
+      }
+    }
+  }
+  return Math.min(10.0, Math.round(multiplier * bestRoleMultiplier * 100) / 100);
+}
+
+const VN_OFFSET_MS = 7 * 3_600_000;
+const DAY_MS = 86_400_000;
+
+function vnDayIndex(date) {
+  const ms = new Date(date).getTime();
+  return Number.isFinite(ms) ? Math.floor((ms + VN_OFFSET_MS) / DAY_MS) : 0;
+}
+
+function vnTimeParts(now = new Date()) {
+  const date = now instanceof Date ? now : new Date(now);
+  if (Number.isNaN(date.getTime())) return null;
+  const shifted = new Date(date.getTime() + VN_OFFSET_MS);
+  return {
+    hour: shifted.getUTCHours(),
+    minute: shifted.getUTCMinutes(),
+    dayStartUtcMs: Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate()) - VN_OFFSET_MS,
+  };
+}
+
+export function calculateDailyChatStreak(lastAwardedAt, now = new Date()) {
+  if (!lastAwardedAt) return { isNewDay: true, streakBonus: 0 };
+  const diffMs = now.getTime() - new Date(lastAwardedAt).getTime();
+  const hours = diffMs / 3_600_000;
+  const dayDiff = vnDayIndex(now) - vnDayIndex(lastAwardedAt);
+  if ((hours >= 18 && hours <= 48) || (dayDiff === 1 && hours >= 0 && hours <= 48)) {
+    return { isNewDay: true, streakBonus: 5 };
+  }
+  return { isNewDay: false, streakBonus: 0 };
+}
+
+function buildChatLevelConfig(value) {
   const source = value === undefined ? {} : parseJsonObject(value, {});
   const sourceJson = JSON.stringify(source);
   if (Buffer.byteLength(sourceJson, 'utf8') > MAX_CONFIG_BYTES) throw new ValidationError('Chat level config quá lớn');
@@ -142,6 +304,17 @@ export function normalizeChatLevelConfig(value) {
     accentColor: accentColor.toUpperCase(),
     announcementChannelId: optionalId(source.announcementChannelId, 'Announcement channel ID'),
     adminRoleIds: idArray(source.adminRoleIds ?? [], 'Admin role ID'),
+    globalXpMultiplier: globalXpMultiplier(source.globalXpMultiplier),
+    roleMultipliers: roleMultipliers(source.roleMultipliers),
+    streakBonusEnabled: cleanBoolean(source.streakBonusEnabled, DEFAULT_CHAT_LEVEL_CONFIG.streakBonusEnabled),
+    happyHourEnabled: cleanBoolean(source.happyHourEnabled, DEFAULT_CHAT_LEVEL_CONFIG.happyHourEnabled),
+    happyHourStart: cleanInteger(source.happyHourStart ?? DEFAULT_CHAT_LEVEL_CONFIG.happyHourStart, { min: 0, max: 23, field: 'Giờ bắt đầu Giờ Vàng' }),
+    happyHourEnd: cleanInteger(source.happyHourEnd ?? DEFAULT_CHAT_LEVEL_CONFIG.happyHourEnd, { min: 0, max: 23, field: 'Giờ kết thúc Giờ Vàng' }),
+    happyHourMultiplier: happyHourMultiplierValue(source.happyHourMultiplier),
+    qualityBonusEnabled: cleanBoolean(source.qualityBonusEnabled, DEFAULT_CHAT_LEVEL_CONFIG.qualityBonusEnabled),
+    qualityBonusXp: cleanInteger(source.qualityBonusXp ?? DEFAULT_CHAT_LEVEL_CONFIG.qualityBonusXp, { min: 0, max: 50, field: 'Thưởng tin nhắn chất lượng' }),
+    dailyCapXp: cleanInteger(source.dailyCapXp ?? DEFAULT_CHAT_LEVEL_CONFIG.dailyCapXp, { min: 0, max: 100_000, field: 'Giới hạn XP ngày' }),
+    chatGames: normalizeChatGamesConfig(source.chatGames),
   };
   const roleRows = Array.isArray(source.levelRoles) ? source.levelRoles : [];
   if (roleRows.length > 100) throw new ValidationError('Level roles không được vượt quá 100 mục');
@@ -166,26 +339,67 @@ export function normalizeChatLevelConfig(value) {
   return config;
 }
 
-export function serializeChatLevelConfig(value) {
-  return JSON.stringify(normalizeChatLevelConfig(value));
+// Config được chuẩn hóa ở mỗi tin nhắn (Level Chat + ChatGames) nhưng hầu như không đổi.
+// Kết quả được memo theo nội dung và đóng băng sâu để chia sẻ an toàn giữa các lời gọi.
+const CONFIG_CACHE_LIMIT = 16;
+const MAX_CACHEABLE_KEY_LENGTH = MAX_CONFIG_BYTES + 64;
+const normalizedConfigCache = new Map();
+const preparedConfigs = new WeakSet();
+
+function deepFreeze(value) {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
 }
 
-/**
- * Produces an immutable config suitable for repeated message processing. The bot
- * keeps its config response cached, so this avoids validation and regex setup on
- * every chat message while direct service callers retain normal validation.
- */
-export function prepareChatLevelRuntimeConfig(value) {
-  if (value?.[PREPARED_RUNTIME_CONFIG]) return value;
-  const config = normalizeChatLevelConfig(value);
-  Object.defineProperty(config, PREPARED_RUNTIME_CONFIG, { value: true });
-  for (const key of ['requiredVerifiedRoleIds', 'allowedChannelIds', 'profanityTerms', 'levelRoles', 'rewardMilestones', 'adminRoleIds']) {
-    for (const row of Array.isArray(config[key]) ? config[key] : []) {
-      if (row && typeof row === 'object') Object.freeze(row);
-    }
-    Object.freeze(config[key]);
+function configCacheKey(value) {
+  let key = null;
+  if (value === undefined) key = 'default';
+  else if (typeof value === 'string') key = `s:${value}`;
+  else if (value && typeof value === 'object') {
+    try {
+      let compatible = true;
+      const encoded = JSON.stringify(value, function (name, child) {
+        const original = this[name];
+        const descriptor = Object.getOwnPropertyDescriptor(this, name);
+        if ((typeof child === 'number' && !Number.isFinite(child))
+            || ['undefined', 'function', 'symbol', 'bigint'].includes(typeof child)
+            || descriptor?.get || descriptor?.set
+            || (original && typeof original === 'object'
+              && (typeof original.toJSON === 'function' || Object.getOwnPropertySymbols(original).length > 0
+                || (!Array.isArray(original) && ![Object.prototype, null].includes(Object.getPrototypeOf(original)))))) {
+          compatible = false;
+        }
+        return child;
+      });
+      if (compatible) key = `o:${encoded}`;
+    } catch { key = null; }
   }
-  return Object.freeze(config);
+  return key !== null && key.length <= MAX_CACHEABLE_KEY_LENGTH ? key : null;
+}
+
+export function normalizeChatLevelConfig(value) {
+  if (value && typeof value === 'object' && preparedConfigs.has(value)) return value;
+  const key = configCacheKey(value);
+  if (key === null) return buildChatLevelConfig(value);
+  const cached = normalizedConfigCache.get(key);
+  if (cached) {
+    normalizedConfigCache.delete(key);
+    normalizedConfigCache.set(key, cached);
+    return cached;
+  }
+  // Config không hợp lệ ném lỗi tại đây và không bao giờ được cache.
+  const built = deepFreeze(structuredClone(buildChatLevelConfig(value)));
+  preparedConfigs.add(built);
+  normalizedConfigCache.set(key, built);
+  while (normalizedConfigCache.size > CONFIG_CACHE_LIMIT) normalizedConfigCache.delete(normalizedConfigCache.keys().next().value);
+  return built;
+}
+
+export function serializeChatLevelConfig(value) {
+  return JSON.stringify(normalizeChatLevelConfig(value));
 }
 
 export function parseChatLevelConfig(value) {
@@ -232,32 +446,109 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function profanityPatterns(config) {
-  const cached = profanityPatternCache.get(config);
+// Danh sách từ giảm XP hầu như không đổi: biên dịch regex một lần cho mỗi bộ từ.
+const PROFANITY_CACHE_LIMIT = 16;
+const profanityMatcherCache = new Map();
+
+function profanityMatchers(terms) {
+  const key = terms.join('\u0000');
+  const cached = profanityMatcherCache.get(key);
   if (cached) return cached;
-  const patterns = config.profanityTerms.map((term) => {
+  const matchers = [];
+  for (const term of terms) {
     const characters = [...normalizeChatContent(term).replace(/\s/g, '')];
-    return new RegExp(`(^|[^\\p{L}\\p{N}])${characters.map(escapeRegExp).join('[^\\p{L}\\p{N}]*')}(?=$|[^\\p{L}\\p{N}])`, 'u');
-  });
-  profanityPatternCache.set(config, patterns);
-  return patterns;
+    if (!characters.length) continue;
+    const pattern = characters.map(escapeRegExp).join('[^\\p{L}\\p{N}]*');
+    matchers.push(new RegExp(`(^|[^\\p{L}\\p{N}])${pattern}(?=$|[^\\p{L}\\p{N}])`, 'u'));
+  }
+  profanityMatcherCache.set(key, matchers);
+  while (profanityMatcherCache.size > PROFANITY_CACHE_LIMIT) profanityMatcherCache.delete(profanityMatcherCache.keys().next().value);
+  return matchers;
 }
 
-function containsConfiguredProfanity(content, config) {
+function containsConfiguredProfanity(content, terms) {
+  const matchers = profanityMatchers(terms);
+  if (!matchers.length) return false;
   const comparableContent = String(content || '')
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/đ/g, 'd')
     .replace(/https?:\/\/\S+/g, ' ');
-  return profanityPatterns(config).some((pattern) => pattern.test(comparableContent));
+  return matchers.some((matcher) => matcher.test(comparableContent));
 }
 
-function experienceForChatMessage(config, content) {
-  const moderated = containsConfiguredProfanity(content, config);
+export function isHappyHourActive(now = new Date(), config = {}) {
+  if (!config?.happyHourEnabled) return false;
+  const vn = vnTimeParts(now);
+  if (!vn) return false;
+  const startHour = Number.isInteger(config.happyHourStart) ? config.happyHourStart : 20;
+  const endHour = Number.isInteger(config.happyHourEnd) ? config.happyHourEnd : 22;
+  if (startHour === endHour) return false;
+  return startHour < endHour
+    ? vn.hour >= startHour && vn.hour < endHour
+    : vn.hour >= startHour || vn.hour < endHour;
+}
+
+export function getHappyHourStatus(config = {}, now = new Date()) {
+  const enabled = Boolean(config?.happyHourEnabled);
+  const startHour = Number.isInteger(config?.happyHourStart) ? config.happyHourStart : 20;
+  const endHour = Number.isInteger(config?.happyHourEnd) ? config.happyHourEnd : 22;
+  const multiplier = Math.max(1.0, Number(config?.happyHourMultiplier) || 2.0);
+  const vn = vnTimeParts(now) || { hour: 0, minute: 0 };
+  const active = isHappyHourActive(now, config);
+  const currentMinutes = vn.hour * 60 + vn.minute;
+  const startMinutes = startHour * 60;
+  const endMinutes = endHour * 60;
+  let minutesRemaining = 0;
+  let minutesUntilStart = 0;
+  if (enabled && startHour !== endHour) {
+    if (active) {
+      minutesRemaining = endMinutes > currentMinutes ? endMinutes - currentMinutes : (1440 - currentMinutes) + endMinutes;
+    } else {
+      minutesUntilStart = startMinutes > currentMinutes ? startMinutes - currentMinutes : (1440 - currentMinutes) + startMinutes;
+    }
+  }
+  return {
+    enabled,
+    active,
+    startHour,
+    endHour,
+    multiplier,
+    vnHour: vn.hour,
+    minutesRemaining,
+    minutesUntilStart,
+  };
+}
+
+export function experienceForChatMessage(config, content, { memberRoleIds = [], lastAwardedAt = null, now = new Date(), isReply = false } = {}) {
+  const moderated = containsConfiguredProfanity(content, config.profanityTerms);
+  const baseMultiplier = calculateMemberMultiplier(memberRoleIds, config);
+  const happyHour = isHappyHourActive(now, config);
+  const happyMult = happyHour ? Math.max(1.0, Number(config.happyHourMultiplier) || 2.0) : 1.0;
+  const multiplier = Math.min(10.0, Math.round(baseMultiplier * happyMult * 100) / 100);
+  const { streakBonus } = config.streakBonusEnabled ? calculateDailyChatStreak(lastAwardedAt, now) : { streakBonus: 0 };
+  const usefulLen = usefulCharacterCount(content);
+  const configuredQualityXp = Number.isFinite(Number(config?.qualityBonusXp)) ? Number(config.qualityBonusXp) : 5;
+  const qualityBonus = !moderated && config.qualityBonusEnabled !== false && configuredQualityXp > 0
+    && (usefulLen >= 55 || (Boolean(isReply) && usefulLen >= 18))
+    ? Math.max(0, Math.round(configuredQualityXp))
+    : 0;
+
+  let exp = config.xpPerMessage;
+  if (moderated) {
+    exp = Math.floor(exp * config.profanityXpMultiplier);
+  } else {
+    exp = Math.round(exp * multiplier) + streakBonus + qualityBonus;
+  }
+
   return {
     moderated,
-    experienceGained: moderated ? Math.floor(config.xpPerMessage * config.profanityXpMultiplier) : config.xpPerMessage,
+    multiplier,
+    happyHour,
+    streakBonus,
+    qualityBonus,
+    experienceGained: Math.max(0, exp),
   };
 }
 
@@ -305,16 +596,65 @@ async function createRewardGrants(tx, { guildId, userId, crossedLevels, config }
   return grants;
 }
 
-function isUniqueError(error) {
-  return error?.code === 'P2002';
+export async function grantChatBonusExperienceInTransaction(tx, { guildId, userId, experience, config }) {
+  const gainedExperience = cleanInteger(experience, { min: 1, max: 1000, field: 'ChatGames EXP' });
+  const normalizedConfig = normalizeChatLevelConfig(config);
+  const profile = await tx.chatLevelProfile.upsert({
+    where: { guildId_userId: { guildId, userId } },
+    create: { guildId, userId },
+    update: {},
+  });
+  const { level, experience: currentExperience, crossedLevels } = calculateProgress(profile, gainedExperience);
+  const updated = await tx.chatLevelProfile.update({
+    where: { guildId_userId: { guildId, userId } },
+    data: { level, experience: currentExperience, totalExperience: { increment: gainedExperience } },
+  });
+  const grants = await createRewardGrants(tx, { guildId, userId, crossedLevels, config: normalizedConfig });
+  return { profile: updated, gainedExperience, crossedLevels, grants };
 }
+
+export async function grantChatBonusExperience({ guildId, userId, experience, config, db = prisma }) {
+  return withChatAwardQueue(guildId, userId, () => db.$transaction((tx) => grantChatBonusExperienceInTransaction(tx, {
+    guildId, userId, experience, config,
+  })));
+}
+
+/**
+ * Trừ XP phạt khi thành viên vi phạm nội quy kênh chat và bị Watchdog Auto-Timeout.
+ * Không làm âm điểm (clamped >= 0).
+ */
+export async function deductChatPenaltyExperience({ guildId, userId, penaltyExperience, db = prisma }) {
+  const rawPenalty = Math.max(0, Math.floor(Number(penaltyExperience) || 0));
+  if (!rawPenalty || !DISCORD_ID.test(String(guildId || '')) || !DISCORD_ID.test(String(userId || ''))) {
+    return { deducted: 0, profile: null };
+  }
+  return withChatAwardQueue(guildId, userId, () => db.$transaction(async (tx) => {
+    const profile = await tx.chatLevelProfile.findUnique({
+      where: { guildId_userId: { guildId: String(guildId), userId: String(userId) } },
+    });
+    if (!profile) return { deducted: 0, profile: null };
+    const nextExp = Math.max(0, profile.experience - rawPenalty);
+    const nextTotal = Math.max(0, profile.totalExperience - rawPenalty);
+    const actualDeducted = Math.max(profile.experience - nextExp, profile.totalExperience - nextTotal);
+    if (actualDeducted <= 0) return { deducted: 0, profile };
+    const updated = await tx.chatLevelProfile.update({
+      where: { guildId_userId: { guildId: String(guildId), userId: String(userId) } },
+      data: {
+        experience: nextExp,
+        totalExperience: nextTotal,
+      },
+    });
+    return { deducted: actualDeducted, profile: updated };
+  }));
+}
+
 
 /**
  * Award one qualifying Discord message. Database writes, levels and grants share
  * a transaction; Discord announcements and role mutations deliberately happen later.
  */
-export async function awardChatMessage({ guildId, userId, messageId, channelId, content, memberRoleIds = [], config, now = new Date(), db = prisma }) {
-  const normalizedConfig = config?.[PREPARED_RUNTIME_CONFIG] ? config : normalizeChatLevelConfig(config);
+export async function awardChatMessage({ guildId, userId, messageId, channelId, content, memberRoleIds = [], isReply = false, config, now = new Date(), db = prisma }) {
+  const normalizedConfig = normalizeChatLevelConfig(config);
   const normalizedContent = normalizeChatContent(content);
   if (!normalizedConfig.enabled) return { awarded: false, reason: 'disabled' };
   if (!DISCORD_ID.test(String(guildId)) || !DISCORD_ID.test(String(userId)) || !DISCORD_ID.test(String(messageId))) {
@@ -326,7 +666,7 @@ export async function awardChatMessage({ guildId, userId, messageId, channelId, 
   if (normalizedConfig.requiredVerifiedRoleIds.length && !normalizedConfig.requiredVerifiedRoleIds.some((id) => memberRoleIds.includes(id))) return { awarded: false, reason: 'role' };
   if (usefulCharacterCount(content) < normalizedConfig.minContentLength) return { awarded: false, reason: 'too_short' };
 
-  return withAwardQueue(guildId, userId, async () => {
+  return withChatAwardQueue(guildId, userId, async () => {
     try {
       return await db.$transaction(async (tx) => {
       const duplicate = await tx.chatLevelMessage.findUnique({ where: { guildId_messageId: { guildId, messageId } } });
@@ -342,7 +682,7 @@ export async function awardChatMessage({ guildId, userId, messageId, channelId, 
         create: { guildId, userId },
         update: {},
       });
-      if (profile.lastAwardedAt && now.getTime() - profile.lastAwardedAt.getTime() < normalizedConfig.cooldownSeconds * 1000) {
+      if (normalizedConfig.cooldownSeconds > 0 && profile.lastAwardedAt && now.getTime() - profile.lastAwardedAt.getTime() < normalizedConfig.cooldownSeconds * 1000) {
         return { awarded: false, reason: 'cooldown' };
       }
       const recent = await tx.chatLevelMessage.findMany({
@@ -353,8 +693,29 @@ export async function awardChatMessage({ guildId, userId, messageId, channelId, 
         return { awarded: false, reason: 'similar' };
       }
 
-      const { moderated, experienceGained } = experienceForChatMessage(normalizedConfig, content);
-      if (experienceGained === 0) return { awarded: false, reason: 'profanity', moderated: true };
+      const { moderated, experienceGained: rawGain, multiplier, happyHour, streakBonus, qualityBonus } = experienceForChatMessage(normalizedConfig, content, {
+        memberRoleIds,
+        lastAwardedAt: profile.lastAwardedAt,
+        now,
+        isReply,
+      });
+      if (rawGain === 0) return { awarded: false, reason: 'profanity', moderated: true };
+
+      let experienceGained = rawGain;
+      if (normalizedConfig.dailyCapXp > 0) {
+        const vn = vnTimeParts(now);
+        const daySum = vn
+          ? await tx.chatLevelMessage.aggregate({
+            where: { guildId, userId, awardedExperience: { gt: 0 }, createdAt: { gte: new Date(vn.dayStartUtcMs) } },
+            _sum: { awardedExperience: true },
+          })
+          : null;
+        const earnedToday = Number(daySum?._sum?.awardedExperience || 0);
+        const remaining = Math.max(0, normalizedConfig.dailyCapXp - earnedToday);
+        if (remaining <= 0) return { awarded: false, reason: 'daily_cap' };
+        experienceGained = Math.min(rawGain, remaining);
+      }
+
       const { level, experience, crossedLevels } = calculateProgress(profile, experienceGained);
       await tx.chatLevelMessage.update({
         where: { guildId_messageId: { guildId, messageId } },
@@ -365,7 +726,7 @@ export async function awardChatMessage({ guildId, userId, messageId, channelId, 
         data: { level, experience, totalExperience: { increment: experienceGained }, lastAwardedAt: now },
       });
       const grants = await createRewardGrants(tx, { guildId, userId, crossedLevels, config: normalizedConfig });
-      return { awarded: true, experienceGained, moderated, profile: updated, crossedLevels, grants };
+      return { awarded: true, experienceGained, moderated, multiplier, happyHour, streakBonus, qualityBonus, profile: updated, crossedLevels, grants };
       });
     } catch (error) {
       if (isUniqueError(error)) return { awarded: false, reason: 'duplicate' };
@@ -376,6 +737,26 @@ export async function awardChatMessage({ guildId, userId, messageId, channelId, 
 
 export async function getChatLevelProfile(guildId, userId, db = prisma) {
   return db.chatLevelProfile.findUnique({ where: { guildId_userId: { guildId, userId } } });
+}
+
+const LEDGER_PRUNE_BATCH = 1000;
+
+/**
+ * Xóa các dòng ledger cũ (chỉ phục vụ chống trùng/lặp nội dung gần đây). Dọn theo lô nhỏ để
+ * không giữ khóa ghi SQLite lâu; mỗi lần gọi chỉ xử lý tối đa `maxBatches` lô.
+ */
+export async function pruneChatLevelLedger({ retentionDays = 30, now = new Date(), maxBatches = 20, db = prisma } = {}) {
+  const days = Math.max(1, Math.min(3650, Math.floor(Number(retentionDays)) || 30));
+  const cutoff = new Date(now.getTime() - days * 86_400_000);
+  let removed = 0;
+  for (let batch = 0; batch < maxBatches; batch += 1) {
+    const rows = await db.chatLevelMessage.findMany({ where: { createdAt: { lt: cutoff } }, select: { id: true }, take: LEDGER_PRUNE_BATCH });
+    if (!rows.length) break;
+    const result = await db.chatLevelMessage.deleteMany({ where: { id: { in: rows.map((row) => row.id) } } });
+    removed += result.count;
+    if (rows.length < LEDGER_PRUNE_BATCH) break;
+  }
+  return removed;
 }
 
 /** Admin-only operation; callers must authorize before invoking it. */
@@ -396,10 +777,79 @@ export async function addChatExperience({ guildId, userId, experience, config, n
   });
 }
 
-function totalExperienceAtLevel(level) {
+export function totalExperienceAtLevel(level) {
   let total = 0;
   for (let current = 1; current <= level; current += 1) total += experienceForNextLevel(current);
   return total;
+}
+
+/** Thống kê XP 7 ngày, hôm nay và chuỗi ngày chat gần nhất (theo giờ VN UTC+7). */
+export async function getMemberActivityStats({ guildId, userId, now = new Date(), db = prisma }) {
+  if (!DISCORD_ID.test(String(guildId || '')) || !DISCORD_ID.test(String(userId || ''))) {
+    return { weeklyXp: 0, weeklyMessages: 0, todayXp: 0, todayMessages: 0, streakDays: 0, activeToday: false };
+  }
+  const since35d = new Date(now.getTime() - 35 * DAY_MS);
+  const since7dMs = now.getTime() - 7 * DAY_MS;
+  const vn = vnTimeParts(now);
+  const todayIndex = vnDayIndex(now);
+  const rows = await db.chatLevelMessage.findMany({
+    where: { guildId: String(guildId), userId: String(userId), awardedExperience: { gt: 0 }, createdAt: { gte: since35d } },
+    select: { awardedExperience: true, createdAt: true },
+  });
+  let weeklyXp = 0;
+  let weeklyMessages = 0;
+  let todayXp = 0;
+  let todayMessages = 0;
+  const activeDayIndices = new Set();
+  for (const row of rows) {
+    const ms = new Date(row.createdAt).getTime();
+    const xp = Number(row.awardedExperience) || 0;
+    activeDayIndices.add(vnDayIndex(ms));
+    if (ms >= since7dMs) {
+      weeklyXp += xp;
+      weeklyMessages += 1;
+    }
+    if (vn && ms >= vn.dayStartUtcMs) {
+      todayXp += xp;
+      todayMessages += 1;
+    }
+  }
+  const activeToday = activeDayIndices.has(todayIndex);
+  let cursor = activeToday ? todayIndex : (activeDayIndices.has(todayIndex - 1) ? todayIndex - 1 : null);
+  let streakDays = 0;
+  while (cursor !== null && activeDayIndices.has(cursor)) {
+    streakDays += 1;
+    cursor -= 1;
+  }
+  return { weeklyXp, weeklyMessages, todayXp, todayMessages, streakDays, activeToday };
+}
+
+/** Bảng xếp hạng XP kiếm được trong 7 ngày gần nhất. */
+export async function getWeeklyChatLeaderboard(guildId, limit = 10, now = new Date(), db = prisma) {
+  const safeLimit = Math.min(100, Math.max(1, Number(limit) || 10));
+  const since7d = new Date(now.getTime() - 7 * DAY_MS);
+  const grouped = await db.chatLevelMessage.groupBy({
+    by: ['userId'],
+    where: { guildId, awardedExperience: { gt: 0 }, createdAt: { gte: since7d } },
+    _sum: { awardedExperience: true },
+    _count: { id: true },
+    orderBy: [{ _sum: { awardedExperience: 'desc' } }, { _count: { id: 'desc' } }],
+    take: safeLimit,
+  });
+  if (!grouped.length) return [];
+  const profiles = await db.chatLevelProfile.findMany({
+    where: { guildId, userId: { in: grouped.map((g) => g.userId) } },
+  });
+  const byUser = new Map(profiles.map((p) => [p.userId, p]));
+  return grouped.map((g, index) => {
+    const profile = byUser.get(g.userId);
+    return {
+      ...(profile || { guildId, userId: g.userId, level: 0, experience: 0, totalExperience: 0, lastAwardedAt: null }),
+      weeklyExperience: g._sum?.awardedExperience || 0,
+      weeklyMessages: g._count?.id || 0,
+      position: index + 1,
+    };
+  });
 }
 
 /** Admin-only operation; setting a higher level also queues its missing rewards. */
@@ -428,6 +878,27 @@ export async function getChatLeaderboard(guildId, limit = 10, db = prisma) {
     orderBy: chatLevelRankOrderBy(),
     take: Math.min(100, Math.max(1, limit)),
   });
+}
+
+/** Số liệu tổng quan cho dashboard: quy mô, mức hoạt động và phân bố bậc danh hiệu. */
+export async function getChatLevelOverview({ guildId, now = new Date(), db = prisma }) {
+  const since = (ms) => new Date(now.getTime() - ms);
+  const [totals, active24h, active7d, ...tierCounts] = await Promise.all([
+    db.chatLevelProfile.aggregate({ where: { guildId }, _count: { _all: true }, _sum: { totalExperience: true }, _max: { level: true } }),
+    db.chatLevelProfile.count({ where: { guildId, lastAwardedAt: { gte: since(86_400_000) } } }),
+    db.chatLevelProfile.count({ where: { guildId, lastAwardedAt: { gte: since(7 * 86_400_000) } } }),
+    ...RANK_TIERS.map((tier) => db.chatLevelProfile.count({
+      where: { guildId, level: Number.isFinite(tier.maxLevel) ? { gte: tier.minLevel, lte: tier.maxLevel } : { gte: tier.minLevel } },
+    })),
+  ]);
+  return {
+    members: totals._count._all,
+    totalExperience: totals._sum.totalExperience || 0,
+    highestLevel: totals._max.level || 0,
+    active24h,
+    active7d,
+    tiers: RANK_TIERS.map((tier, index) => ({ key: tier.key, name: tier.name, color: tier.color, minLevel: tier.minLevel, count: tierCounts[index] })),
+  };
 }
 
 /**

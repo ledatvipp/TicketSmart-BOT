@@ -1,12 +1,12 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { TicketsAPI, MessagesAPI, AuditAPI, CannedAPI, FaqAPI, ClustersAPI } from '../api/endpoints';
+import { TicketsAPI, MessagesAPI, AuditAPI, CannedAPI, FaqAPI, OptionsAPI } from '../api/endpoints';
 import { useToast } from '../stores/toast';
 import { useAuth } from '../stores/auth';
 import { on, subscribeTicket, unsubscribeTicket } from '../socket';
+import { interpolateMacro } from '../utils/macroInterpolator';
 import StButton from '../components/StButton.vue';
-import { highlightedParts, normalizeExternalUrl, renderSafeTicketHtml } from '../utils/safeContent';
 
 const route = useRoute();
 const router = useRouter();
@@ -16,23 +16,93 @@ const auth = useAuth();
 const ticket = ref(null);
 const messages = ref([]);
 const auditEntries = ref([]);
-const moveHistory = ref([]);
 const cannedList = ref([]);
 const similarTickets = ref([]);
-const clusters = ref([]);
 const loading = ref(true);
 const noteDraft = ref('');
 const tagsDraft = ref('');
 const replyDraft = ref('');
 const replying = ref(false);
-const internalDraft = ref('');
-const sendingInternal = ref(false);
 const transcriptEl = ref(null);
 const replyEl = ref(null);
 const closeSheetOpen = ref(false);
 const closeType = ref('success');
 const closeReason = ref('');
 const closing = ref(false);
+const summaryPreview = ref(null);
+const summaryBusy = ref(false);
+const showInternalNotes = ref(true);
+const sendingInternal = ref(false);
+const internalNotesCount = computed(() => (messages.value || []).filter((m) => m.isInternal).length);
+const displayedMessages = computed(() => {
+  if (showInternalNotes.value) return messages.value || [];
+  return (messages.value || []).filter((m) => !m.isInternal);
+});
+
+// ─── Move Ticket State ──────────────────────────────────────────────────
+const moveModalOpen = ref(false);
+const moveTargetOptionId = ref('');
+const moveReason = ref('');
+const moving = ref(false);
+const availableOptions = ref([]);
+
+async function openMoveModal() {
+  moveReason.value = '';
+  moveTargetOptionId.value = '';
+  moveModalOpen.value = true;
+  try {
+    const opts = await OptionsAPI.list();
+    availableOptions.value = (opts || []).filter(o => o.id !== ticket.value?.optionId && o.isActive !== false);
+    if (availableOptions.value.length) {
+      moveTargetOptionId.value = availableOptions.value[0].id;
+    }
+  } catch (e) {
+    toast.error('Không tải được danh sách loại ticket');
+  }
+}
+
+async function confirmMoveTicket() {
+  if (!moveTargetOptionId.value) {
+    toast.error('Vui lòng chọn loại ticket cần chuyển');
+    return;
+  }
+  moving.value = true;
+  try {
+    await TicketsAPI.move(ticket.value.id, {
+      targetOptionId: moveTargetOptionId.value,
+      reason: moveReason.value || 'Chuyển phân loại từ Web Command Center',
+    });
+    toast.success('Chuyển loại ticket thành công');
+    moveModalOpen.value = false;
+    await load();
+  } catch (e) {
+    toast.error(e.response?.data?.message || 'Lỗi khi chuyển ticket');
+  } finally {
+    moving.value = false;
+  }
+}
+
+async function previewAiSummary() {
+  if (summaryBusy.value) return;
+  summaryBusy.value = true;
+  const id = ticketId.value;
+  try {
+    const result = await TicketsAPI.previewSummary(id);
+    if (id === ticketId.value) summaryPreview.value = result;
+  } catch (error) { toast.error(error.response?.data?.message || 'Không tạo được tóm tắt AI'); }
+  finally { summaryBusy.value = false; }
+}
+async function approveAiSummary() {
+  if (!summaryPreview.value || summaryBusy.value) return;
+  summaryBusy.value = true;
+  const id = ticketId.value;
+  try {
+    const result = await TicketsAPI.approveSummary(id, summaryPreview.value.previewToken);
+    if (id === ticketId.value) { Object.assign(ticket.value, result); summaryPreview.value = null; }
+    toast.success('Đã lưu tóm tắt nội bộ');
+  } catch (error) { toast.error(error.response?.data?.message || 'Không lưu được tóm tắt'); }
+  finally { summaryBusy.value = false; }
+}
 
 const searchOpen = ref(false);
 const searchTerm = ref('');
@@ -49,53 +119,98 @@ const nowTick = ref(Date.now());
 let tickerInterval = null;
 
 const isClosed = computed(() => ticket.value?.status === 'closed');
-const canReply = computed(() => auth.hasPermission('ticket.reply'));
-const canClaim = computed(() => auth.hasPermission('ticket.claim'));
-const canClose = computed(() => auth.hasPermission('ticket.close'));
-const canExport = computed(() => auth.hasPermission('ticket.export'));
-const canExportInternal = computed(() => auth.hasPermission('ticket.exportInternal'));
-const canViewInternal = computed(() => auth.hasPermission('ticket.viewInternal') || canExportInternal.value);
-const canWriteInternal = computed(() => auth.hasPermission('ticket.note') && canViewInternal.value);
-const canSetPriority = computed(() => auth.hasPermission('ticket.priority'));
-const canEditTags = computed(() => auth.hasPermission('ticket.tags'));
-const canEditNote = computed(() => auth.hasPermission('ticket.note') && canViewInternal.value);
-const canManageWorkflow = computed(() => auth.hasPermission('ticket.workflow'));
-const canViewAudit = computed(() => auth.hasPermission('audit.view'));
-const canViewCanned = computed(() => auth.hasPermission('canned.view'));
-const canViewFaq = computed(() => auth.hasPermission('faq.view'));
-const currentCluster = computed(() => clusters.value.find((item) => item.key === ticket.value?.clusterKey) || null);
-const aiTriage = computed(() => {
-  try { return typeof ticket.value?.aiTriage === 'string' ? JSON.parse(ticket.value.aiTriage || '{}') : (ticket.value?.aiTriage || {}); }
-  catch { return {}; }
-});
-const aiMissingInfo = computed(() => {
-  try {
-    const value = ticket.value?.aiMissingInfo;
-    return Array.isArray(value) ? value : JSON.parse(value || '[]');
-  } catch { return []; }
+
+// ─── Dual SLA Metrics ───────────────────────────────────────────────────
+const slaMetrics = computed(() => {
+  if (!ticket.value) return null;
+  const t = ticket.value;
+  const priority = (t.priority || 'normal').toLowerCase();
+  const respTarget = Number(t.option?.slaResponseMinutes) || (priority === 'urgent' ? 15 : priority === 'high' ? 60 : 240);
+  const resolTarget = Number(t.option?.slaResolutionMinutes) || 1440;
+  const openedAt = new Date(t.openedAt || t.createdAt || Date.now()).getTime();
+  const now = nowTick.value;
+
+  const respDeadline = openedAt + respTarget * 60_000;
+  const resolDeadline = openedAt + resolTarget * 60_000;
+
+  const hasResp = Boolean(t.firstResponseAt);
+  const isClosedTicket = t.status === 'closed' || Boolean(t.closedAt);
+
+  let respElapsed = 0;
+  let respRemaining = 0;
+  let respBreached = false;
+  let respPercent = 0;
+
+  if (hasResp) {
+    const firstRespMs = new Date(t.firstResponseAt).getTime();
+    respElapsed = Math.max(0, Math.round((firstRespMs - openedAt) / 60_000));
+    respBreached = firstRespMs > respDeadline;
+    respPercent = 100;
+  } else {
+    respElapsed = Math.max(0, Math.round((now - openedAt) / 60_000));
+    respRemaining = Math.round((respDeadline - now) / 60_000);
+    respBreached = now > respDeadline;
+    respPercent = Math.min(100, Math.max(0, Math.round((respElapsed / respTarget) * 100)));
+  }
+
+  let resolElapsed = 0;
+  let resolRemaining = 0;
+  let resolBreached = false;
+  let resolPercent = 0;
+
+  if (isClosedTicket) {
+    const closedMs = new Date(t.closedAt || now).getTime();
+    resolElapsed = Math.max(0, Math.round((closedMs - openedAt) / 60_000));
+    resolBreached = closedMs > resolDeadline;
+    resolPercent = 100;
+  } else {
+    resolElapsed = Math.max(0, Math.round((now - openedAt) / 60_000));
+    resolRemaining = Math.round((resolDeadline - now) / 60_000);
+    resolBreached = now > resolDeadline;
+    resolPercent = Math.min(100, Math.max(0, Math.round((resolElapsed / resolTarget) * 100)));
+  }
+
+  const isOverallBreached = respBreached || resolBreached || Boolean(t.slaBreachedAt);
+  let statusBadge = { label: '🟢 Đúng hạn', class: 'badge-green' };
+  if (isOverallBreached) {
+    statusBadge = { label: '🚨 Vi phạm SLA', class: 'badge-red' };
+  } else if ((!hasResp && respRemaining <= 15) || (!isClosedTicket && resolRemaining <= 60)) {
+    statusBadge = { label: '⚠️ Sắp quá hạn', class: 'badge-yellow' };
+  }
+
+  return {
+    respTarget,
+    resolTarget,
+    hasResp,
+    isClosed: isClosedTicket,
+    respElapsed,
+    respRemaining,
+    respBreached,
+    respPercent,
+    resolElapsed,
+    resolRemaining,
+    resolBreached,
+    resolPercent,
+    isOverallBreached,
+    statusBadge,
+  };
 });
 
 async function load() {
   loading.value = true;
   try {
-    const [t, msgs, audit, canned, similar, clusterRows, moves] = await Promise.all([
+    const [t, msgs, audit, canned, similar] = await Promise.all([
       TicketsAPI.get(ticketId.value),
-      MessagesAPI.list(ticketId.value, canViewInternal.value),
-      canViewAudit.value
-        ? AuditAPI.list({ ticketId: ticketId.value, limit: 100 }).catch(() => ({ items: [] }))
-        : Promise.resolve({ items: [] }),
-      canViewCanned.value ? CannedAPI.list().catch(() => []) : Promise.resolve([]),
-      canViewFaq.value ? FaqAPI.similar(ticketId.value).catch(() => []) : Promise.resolve([]),
-      ClustersAPI.list({ active: true }).catch(() => []),
-      TicketsAPI.moves(ticketId.value).catch(() => []),
+      MessagesAPI.list(ticketId.value),
+      AuditAPI.list({ ticketId: ticketId.value, limit: 100 }),
+      CannedAPI.list().catch(() => []),
+      FaqAPI.similar(ticketId.value).catch(() => []),
     ]);
     ticket.value = t;
     messages.value = msgs;
-    auditEntries.value = Array.isArray(audit?.items) ? audit.items : [];
+    auditEntries.value = audit.items;
     cannedList.value = canned;
     similarTickets.value = similar;
-    clusters.value = clusterRows;
-    moveHistory.value = Array.isArray(moves) ? moves : [];
     noteDraft.value = t.note || '';
     tagsDraft.value = (t.tags || '').split(',').map((x) => x.trim()).filter(Boolean).join(', ');
     await nextTick();
@@ -112,31 +227,20 @@ function scrollBottom() {
 }
 
 onMounted(async () => {
-  subscribeTicket(ticketId.value);
   await load();
+  subscribeTicket(ticketId.value);
   tickerInterval = setInterval(() => { nowTick.value = Date.now(); }, 1000);
 
   unbinds.push(on('message', (msg) => {
-    if (msg.ticketId && msg.ticketId !== ticketId.value) return;
-    const index = messages.value.findIndex((m) => m.id === msg.id || (msg.discordMessageId && m.discordMessageId === msg.discordMessageId));
-    if (index >= 0) messages.value[index] = { ...messages.value[index], ...msg };
-    else messages.value.push(msg);
+    if (messages.value.find((m) => m.id === msg.id || (msg.discordMessageId && m.discordMessageId === msg.discordMessageId))) return;
+    messages.value.push(msg);
     nextTick(scrollBottom);
   }));
-  unbinds.push(on('audit', (entry) => {
-    if (!canViewAudit.value || (entry.ticketId && entry.ticketId !== ticketId.value)) return;
-    auditEntries.value.unshift(entry);
-  }));
+  unbinds.push(on('audit', (entry) => { auditEntries.value.unshift(entry); }));
   unbinds.push(on('ticket:updated', (t) => {
-    if (ticket.value && t.id === ticketId.value) Object.assign(ticket.value, t);
-  }));
-  unbinds.push(on('ticket:moved', (payload) => {
-    if (payload?.ticketId !== ticketId.value) return;
-    if (payload.ticket && ticket.value) Object.assign(ticket.value, payload.ticket);
-    if (payload.move && !moveHistory.value.some((item) => item.id === payload.move.id)) moveHistory.value.unshift(payload.move);
+    if (t.id === ticketId.value) Object.assign(ticket.value, t);
   }));
   unbinds.push(on('canned:updated', () => {
-    if (!canViewCanned.value) return;
     CannedAPI.list().then((items) => { cannedList.value = items; }).catch(() => {});
   }));
 
@@ -150,15 +254,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown);
 });
 
-watch(ticketId, async (nextId, previousId) => {
-  if (previousId) unsubscribeTicket(previousId);
-  ticket.value = null;
-  messages.value = [];
-  auditEntries.value = [];
-  moveHistory.value = [];
-  subscribeTicket(nextId);
-  await load();
-});
+watch(ticketId, async () => { summaryPreview.value = null; await load(); });
 
 function onKeydown(e) {
   if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
@@ -169,7 +265,7 @@ function onKeydown(e) {
     if (autoCompleteActive.value) autoCompleteActive.value = false;
     else if (searchOpen.value) searchOpen.value = false;
     else if (cannedOpen.value) cannedOpen.value = false;
-  } else if (canReply.value && (e.ctrlKey || e.metaKey) && e.key === 'Enter' && document.activeElement === replyEl.value) {
+  } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && document.activeElement === replyEl.value) {
     e.preventDefault();
     sendReply();
   }
@@ -177,7 +273,6 @@ function onKeydown(e) {
 
 // Actions
 async function setPriority(p) {
-  if (!canSetPriority.value || isClosed.value) return;
   try {
     ticket.value = { ...ticket.value, ...(await TicketsAPI.setPriority(ticketId.value, p)) };
     toast.success(`Priority: ${p}`);
@@ -185,7 +280,6 @@ async function setPriority(p) {
 }
 
 async function saveNote() {
-  if (!canEditNote.value) return;
   try {
     ticket.value = { ...ticket.value, ...(await TicketsAPI.setNote(ticketId.value, noteDraft.value)) };
     toast.success('Đã lưu ghi chú');
@@ -193,7 +287,6 @@ async function saveNote() {
 }
 
 async function saveTags() {
-  if (!canEditTags.value || isClosed.value) return;
   try {
     const arr = tagsDraft.value.split(',').map((x) => x.trim()).filter(Boolean);
     ticket.value = { ...ticket.value, ...(await TicketsAPI.setTags(ticketId.value, arr)) };
@@ -202,30 +295,11 @@ async function saveTags() {
 }
 
 async function claim() {
-  if (!canClaim.value || isClosed.value) return;
   try {
-    await TicketsAPI.claim(ticketId.value);
+    await TicketsAPI.claim(ticketId.value, auth.user.discordId, auth.user.username);
     toast.success('Đã claim');
     await load();
   } catch (e) { toast.error(e.response?.data?.message || 'Lỗi'); }
-}
-
-async function setWorkflowStatus(workflowStatus) {
-  if (!canManageWorkflow.value || isClosed.value) return;
-  try {
-    const updated = await TicketsAPI.updateWorkflow(ticketId.value, { workflowStatus });
-    ticket.value = { ...ticket.value, ...updated };
-    toast.success('Đã cập nhật luồng xử lý');
-  } catch (e) { toast.error(e.response?.data?.message || 'Không cập nhật được workflow'); }
-}
-
-async function toggleTicketAi() {
-  if (!canManageWorkflow.value || isClosed.value) return;
-  try {
-    const updated = await TicketsAPI.updateWorkflow(ticketId.value, { aiPaused: !ticket.value.aiPaused });
-    ticket.value = { ...ticket.value, ...updated };
-    toast.success(updated.aiPaused ? 'Đã tạm dừng AI' : 'Đã bật lại AI');
-  } catch (e) { toast.error(e.response?.data?.message || 'Không đổi được trạng thái AI'); }
 }
 
 const CLOSE_TYPES = [
@@ -237,7 +311,6 @@ const CLOSE_TYPES = [
 ];
 
 async function closeTicketFromSheet() {
-  if (!canClose.value || isClosed.value) return;
   if (closeType.value !== 'silent' && !closeReason.value.trim()) {
     toast.error('Nhập nội dung gửi cho người chơi hoặc chọn đóng im lặng');
     return;
@@ -247,6 +320,8 @@ async function closeTicketFromSheet() {
     await TicketsAPI.close(ticketId.value, {
       closeType: closeType.value,
       reason: closeType.value === 'silent' ? '' : closeReason.value.trim(),
+      closedById: auth.user.discordId,
+      closedByName: auth.user.username,
     });
     toast.success('Đã đóng');
     closeSheetOpen.value = false;
@@ -259,9 +334,8 @@ async function closeTicketFromSheet() {
 }
 
 async function downloadTranscript() {
-  if (!canExport.value) return;
   try {
-    await TicketsAPI.downloadTranscript(ticketId.value, canExportInternal.value);
+    await TicketsAPI.downloadTranscript(ticketId.value, auth.token);
     toast.success('Đã tải transcript');
   } catch (e) {
     toast.error(e.message || 'Lỗi tải');
@@ -269,7 +343,7 @@ async function downloadTranscript() {
 }
 
 async function sendReply() {
-  if (!canReply.value || isClosed.value || !replyDraft.value.trim() || replying.value) return;
+  if (!replyDraft.value.trim() || replying.value) return;
   replying.value = true;
   try {
     await TicketsAPI.reply(ticketId.value, replyDraft.value);
@@ -282,41 +356,54 @@ async function sendReply() {
   }
 }
 
-async function sendInternalMessage() {
-  const content = internalDraft.value.trim();
-  if (!content || sendingInternal.value || !canWriteInternal.value) return;
-  sendingInternal.value = true;
-  try {
-    const message = await MessagesAPI.addInternal(ticketId.value, content);
-    if (!messages.value.some((item) => item.id === message.id)) messages.value.push(message);
-    internalDraft.value = '';
-    await nextTick(scrollBottom);
-    toast.success('Đã thêm ghi chú nội bộ');
-  } catch (e) {
-    toast.error(e.response?.data?.message || 'Không thêm được ghi chú nội bộ');
-  } finally {
-    sendingInternal.value = false;
-  }
-}
-
 function useCanned(c) {
-  const content = c.content
-    .replaceAll('{user}', `@${ticket.value?.creatorName || 'user'}`)
-    .replaceAll('{ticketNum}', pad4(ticket.value?.ticketNum));
+  const content = interpolateMacro(c.content, {
+    ticket: ticket.value,
+    staff: {
+      id: auth.user?.discordId,
+      name: auth.user?.username || 'Staff',
+    },
+  }, { platform: 'web' });
   replyDraft.value = replyDraft.value ? `${replyDraft.value}\n${content}` : content;
   cannedOpen.value = false;
   nextTick(() => replyEl.value?.focus());
+}
+
+async function sendInternalNote() {
+  if (!replyDraft.value.trim() || sendingInternal.value) return;
+  sendingInternal.value = true;
+  try {
+    const res = await MessagesAPI.createInternal(ticketId.value, replyDraft.value.trim());
+    if (res && !messages.value.some((m) => m.id === res.id)) {
+      messages.value.push(res);
+    }
+    if (ticket.value) ticket.value.note = replyDraft.value.trim();
+    replyDraft.value = '';
+    toast.success('Đã lưu ghi chú nội bộ');
+    nextTick(scrollBottom);
+  } catch (e) {
+    toast.error(e.response?.data?.message || 'Lỗi lưu ghi chú nội bộ');
+  } finally {
+    sendingInternal.value = false;
+  }
 }
 
 // Search
 const searchMatches = computed(() => {
   if (!searchTerm.value) return [];
   const q = searchTerm.value.toLowerCase();
-  return messages.value.filter((m) => (m.content || '').toLowerCase().includes(q));
+  return displayedMessages.value.filter((m) => (m.content || '').toLowerCase().includes(q));
 });
 
-function messageParts(content) {
-  return highlightedParts(content, searchTerm.value);
+function splitContent(content) {
+  if (!content) return [];
+  if (!searchTerm.value) return [{ text: content, isMatch: false }];
+  const q = searchTerm.value;
+  const parts = content.split(new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi'));
+  return parts.filter(Boolean).map((part) => ({
+    text: part,
+    isMatch: part.toLowerCase() === q.toLowerCase(),
+  }));
 }
 
 function jumpToMatch(msgId) {
@@ -327,35 +414,21 @@ function jumpToMatch(msgId) {
 }
 
 function messageMedia(m) {
-  return (Array.isArray(m.attachments) ? m.attachments : []).map((item, index) => ({
-    ...item,
-    index,
-    safeUrl: normalizeExternalUrl(item?.url, { allowHttp: true }),
-    safeImage: normalizeExternalUrl(item?.image, { allowHttp: true }),
-    safeThumbnail: normalizeExternalUrl(item?.thumbnail, { allowHttp: true }),
-  }));
+  return Array.isArray(m.attachments) ? m.attachments : [];
 }
 
 function messageFiles(m) {
-  return messageMedia(m).filter((item) => (!item.kind || item.kind === 'attachment') && item.safeUrl);
+  return messageMedia(m).filter((a) => !a.kind || a.kind === 'attachment');
 }
 
 function messageEmbeds(m) {
-  return messageMedia(m).filter((item) => item.kind === 'embed');
+  return messageMedia(m).filter((a) => a.kind === 'embed');
 }
 
-function embedHref(embed) {
-  return embed.safeUrl || embed.safeImage || embed.safeThumbnail || '';
-}
-
-function safeAvatar(url) {
-  return normalizeExternalUrl(url, { allowHttp: true });
-}
-
-function isImageFile(attachment) {
-  return Boolean(attachment?.safeUrl && (
-    attachment.contentType?.startsWith('image/') ||
-    /\.(png|jpe?g|gif|webp)(\?.*)?$/i.test(attachment.safeUrl)
+function isImageFile(a) {
+  return Boolean(a?.url && (
+    a.contentType?.startsWith('image/') ||
+    /\.(png|jpe?g|gif|webp)(\?.*)?$/i.test(a.url)
   ));
 }
 
@@ -477,7 +550,6 @@ function onComposerKeydown(e) {
 }
 
 function downloadHTMLTranscript() {
-  if (!canExport.value) return;
   try {
     const html = renderTicketHTML(ticket.value, messages.value);
     const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
@@ -488,7 +560,6 @@ function downloadHTMLTranscript() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast.success('Đã tải transcript HTML');
   } catch (e) {
     toast.error('Lỗi tải transcript HTML');
@@ -496,9 +567,284 @@ function downloadHTMLTranscript() {
 }
 
 function renderTicketHTML(t, msgs) {
-  return renderSafeTicketHtml(t, msgs, { includeInternal: canExportInternal.value });
-}
+  const pad4Val = String(t.ticketNum ?? 0).padStart(4, '0');
+  const title = `Transcript Ticket #${pad4Val}`;
+  
+  const msgHTMLs = msgs.map(m => {
+    const timeStr = new Date(m.timestamp).toLocaleString('vi-VN');
+    const avatar = m.authorAvatar 
+      ? `<img src="${m.authorAvatar}" class="avatar" />` 
+      : `<div class="avatar-placeholder">${(m.authorName || '?')[0].toUpperCase()}</div>`;
+    const isBotBadge = m.isBot ? `<span class="bot-badge">BOT</span>` : '';
+    const isStaff = !m.isBot && m.authorId !== t.creatorId;
+    const staffBadge = isStaff ? `<span class="staff-badge">STAFF</span>` : '';
+    const msgClass = isStaff ? 'msg msg-staff' : 'msg';
+    
+    let contentHtml = (m.content || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/\n/g, '<br/>');
+      
+    contentHtml = contentHtml.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+    
+    let attachmentsHtml = '';
+    if (m.attachments && m.attachments.length) {
+      attachmentsHtml = `<div class="attachments">` + 
+        m.attachments.map(a => `
+          <a href="${a.url}" target="_blank" class="attachment-item">
+            <span class="attachment-icon">📎</span>
+            ${a.name}
+          </a>
+        `).join('') + `</div>`;
+    }
+    
+    return `
+      <div class="${msgClass}">
+        ${avatar}
+        <div class="msg-body">
+          <div class="msg-header">
+            <span class="author">${m.authorName}</span>
+            ${isBotBadge}
+            ${staffBadge}
+            <span class="time">${timeStr}</span>
+          </div>
+          <div class="content">${contentHtml}</div>
+          ${attachmentsHtml}
+        </div>
+      </div>
+    `;
+  }).join('');
 
+  let closedMetaHtml = '';
+  if (t.closedAt) {
+    closedMetaHtml = `
+      <div class="meta-item">
+        <div class="meta-label">Thời gian đóng</div>
+        <div class="meta-value">${new Date(t.closedAt).toLocaleString('vi-VN')}</div>
+      </div>
+      <div class="meta-item">
+        <div class="meta-label">Lý do đóng</div>
+        <div class="meta-value">${t.closeReason || 'Không có lý do'}</div>
+      </div>
+    `;
+  }
+
+  return `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>${title}</title>
+  <style>
+    body {
+      background-color: #313338;
+      color: #dbdee1;
+      font-family: 'gg sans', 'Whitney', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+      margin: 0;
+      padding: 40px 20px;
+      display: flex;
+      justify-content: center;
+    }
+    .container {
+      width: 100%;
+      max-width: 1000px;
+      background-color: #2b2d31;
+      border-radius: 8px;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+      overflow: hidden;
+      border: 1px solid #3f4147;
+    }
+    .header {
+      padding: 30px;
+      background: linear-gradient(135deg, #1e1f22 0%, #2b2d31 100%);
+      border-bottom: 1px solid #3f4147;
+    }
+    .header h1 {
+      margin: 0 0 10px 0;
+      font-size: 28px;
+      color: #ffffff;
+      font-weight: 700;
+    }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 15px;
+      margin-top: 20px;
+    }
+    .meta-item {
+      background-color: #1e1f22;
+      padding: 12px 16px;
+      border-radius: 6px;
+      border: 1px solid #383a40;
+    }
+    .meta-label {
+      font-size: 11px;
+      color: #949ba4;
+      text-transform: uppercase;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      margin-bottom: 4px;
+    }
+    .meta-value {
+      font-size: 14px;
+      color: #f2f3f5;
+      font-weight: 500;
+    }
+    .chat-area {
+      padding: 20px 30px;
+    }
+    .msg {
+      display: flex;
+      gap: 16px;
+      padding: 12px 16px;
+      margin: 8px 0;
+      border-radius: 6px;
+      transition: background-color 0.15s ease;
+    }
+    .msg:hover {
+      background-color: rgba(255,255,255,0.015);
+    }
+    .msg-staff {
+      background-color: rgba(157, 123, 255, 0.03);
+      border-left: 3px solid #cebdff;
+    }
+    .msg-staff:hover {
+      background-color: rgba(157, 123, 255, 0.05);
+    }
+    .avatar {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      object-fit: cover;
+      flex-shrink: 0;
+    }
+    .avatar-placeholder {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background-color: #4e5058;
+      color: #ffffff;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 16px;
+      flex-shrink: 0;
+    }
+    .msg-body {
+      flex: 1;
+      min-width: 0;
+    }
+    .msg-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 4px;
+      flex-wrap: wrap;
+    }
+    .author {
+      font-weight: 600;
+      color: #f2f3f5;
+      font-size: 15px;
+    }
+    .bot-badge {
+      background-color: #5865f2;
+      color: #ffffff;
+      font-size: 9px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 3px;
+    }
+    .staff-badge {
+      background-color: #cebdff;
+      color: #390094;
+      font-size: 9px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 3px;
+    }
+    .time {
+      font-size: 12px;
+      color: #949ba4;
+    }
+    .content {
+      font-size: 14.5px;
+      line-height: 1.5;
+      color: #dbdee1;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .attachments {
+      margin-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .attachment-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: #00a8fc;
+      text-decoration: none;
+      background-color: #2b2d31;
+      border: 1px solid #1e1f22;
+      padding: 8px 12px;
+      border-radius: 4px;
+      width: fit-content;
+      max-width: 100%;
+      transition: background-color 0.15s ease;
+    }
+    .attachment-item:hover {
+      background-color: #35373c;
+      text-decoration: underline;
+    }
+    .attachment-icon {
+      font-size: 14px;
+    }
+    .footer {
+      padding: 20px 30px;
+      background-color: #111214;
+      border-top: 1px solid #3f4147;
+      text-align: center;
+      font-size: 12px;
+      color: #949ba4;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>${title}</h1>
+      <div class="meta-grid">
+        <div class="meta-item">
+          <div class="meta-label">Người tạo</div>
+          <div class="meta-value">${t.creatorName || 'Không rõ'}</div>
+        </div>
+        <div class="meta-item">
+          <div class="meta-label">Phân loại</div>
+          <div class="meta-value">${t.option?.emoji || '◈'} ${t.option?.name || 'Chung'}</div>
+        </div>
+        <div class="meta-item">
+          <div class="meta-label">Độ ưu tiên</div>
+          <div class="meta-value" style="text-transform: uppercase;">${t.priority}</div>
+        </div>
+        <div class="meta-item">
+          <div class="meta-label">Thời gian mở</div>
+          <div class="meta-value">${new Date(t.openedAt).toLocaleString('vi-VN')}</div>
+        </div>
+        ${closedMetaHtml}
+      </div>
+    </div>
+    <div class="chat-area">
+      ${msgHTMLs}
+    </div>
+    <div class="footer">
+      Generated by Discord Ticket System Web Dashboard
+    </div>
+  </div>
+</body>
+</html>`;
+}
 </script>
 
 <template>
@@ -518,24 +864,27 @@ function renderTicketHTML(t, msgs) {
         <StButton variant="ghost" icon @click="searchOpen = !searchOpen" title="Tìm trong transcript (Ctrl+F)">
           <span class="material-symbols-outlined">search</span>
         </StButton>
-        <StButton v-if="canExport" variant="ghost" @click="downloadTranscript" title="Tải transcript .md">
+        <StButton variant="ghost" @click="downloadTranscript" title="Tải transcript .md">
           <span class="material-symbols-outlined symbol-sm">download</span>
           <span>Tải .md</span>
         </StButton>
-        <StButton v-if="canExport" variant="ghost" @click="downloadHTMLTranscript" title="Tải transcript HTML">
+        <StButton variant="ghost" @click="downloadHTMLTranscript" title="Tải transcript HTML">
           <span class="material-symbols-outlined symbol-sm">html</span>
           <span>Tải HTML</span>
         </StButton>
-        <StButton v-if="canClaim && !isClosed && ticket.status === 'open'" variant="primary" @click="claim">
+        <StButton v-if="!isClosed && auth.can('ticket.move')" variant="ghost" @click="openMoveModal" title="Chuyển phân loại ticket">
+          <span class="material-symbols-outlined symbol-sm">drive_file_move</span> Chuyển loại
+        </StButton>
+        <StButton v-if="!isClosed && ticket.status === 'open'" variant="primary" @click="claim">
           <span class="material-symbols-outlined symbol-sm">pan_tool</span> Claim
         </StButton>
-        <StButton v-if="canClose && !isClosed" variant="danger" @click="closeSheetOpen = true">
+        <StButton v-if="!isClosed" variant="danger" @click="closeSheetOpen = true">
           <span class="material-symbols-outlined symbol-sm">lock</span> Đóng
         </StButton>
       </div>
     </div>
 
-    <div v-if="canClose && closeSheetOpen" class="modal-backdrop" @click.self="closeSheetOpen = false">
+    <div v-if="closeSheetOpen" class="modal-backdrop" @click.self="closeSheetOpen = false">
       <div class="modal-panel size-md close-sheet">
         <div class="modal-header">
           <div>
@@ -583,6 +932,50 @@ function renderTicketHTML(t, msgs) {
       </div>
     </div>
 
+    <!-- Move Ticket Modal -->
+    <div v-if="moveModalOpen" class="modal-backdrop" @click.self="moveModalOpen = false">
+      <div class="modal-panel size-md">
+        <div class="modal-header">
+          <div>
+            <p class="close-eyebrow">Move ticket</p>
+            <h2 class="modal-title">Chuyển loại Ticket #{{ pad4(ticket.ticketNum) }}</h2>
+          </div>
+          <button class="modal-close" @click="moveModalOpen = false">
+            <span class="material-symbols-outlined">close</span>
+          </button>
+        </div>
+
+        <div style="margin-top: 16px;">
+          <div class="form-row">
+            <label style="display: block; font-size: 12px; font-weight: 600; margin-bottom: 6px;">Chọn phân loại đích</label>
+            <select v-model="moveTargetOptionId" style="width: 100%; padding: 8px 12px; border-radius: var(--r-sm); border: 1px solid var(--outline-variant); background: var(--surface-container-high);">
+              <option v-for="opt in availableOptions" :key="opt.id" :value="opt.id">
+                {{ opt.emoji || '◈' }} {{ opt.name }}
+              </option>
+            </select>
+            <p v-if="!availableOptions.length" class="muted text-xs mt-1">Không có phân loại khả dụng khác để chuyển.</p>
+          </div>
+
+          <div class="form-row" style="margin-top: 14px;">
+            <label style="display: block; font-size: 12px; font-weight: 600; margin-bottom: 6px;">Lý do chuyển loại</label>
+            <textarea
+              v-model="moveReason"
+              rows="3"
+              placeholder="Nhập lý do chuyển phân loại (vd: người chơi chọn nhầm danh mục bug/payment)..."
+              style="width: 100%; font-size: 13px;"
+            ></textarea>
+          </div>
+        </div>
+
+        <div class="modal-actions" style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px;">
+          <StButton variant="ghost" @click="moveModalOpen = false" :disabled="moving">Hủy</StButton>
+          <StButton variant="primary" @click="confirmMoveTicket" :disabled="moving || !moveTargetOptionId">
+            {{ moving ? 'Đang chuyển...' : 'Xác nhận chuyển' }}
+          </StButton>
+        </div>
+      </div>
+    </div>
+
     <!-- ─── HERO CARD ─── -->
     <div class="card" style="margin-bottom: 20px; padding: 24px;">
       <div class="flex" style="align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;">
@@ -603,10 +996,6 @@ function renderTicketHTML(t, msgs) {
           </div>
 
           <div class="muted text-sm flex gap-4" style="flex-wrap: wrap;">
-            <span class="flex gap-2" style="align-items: center;">
-              <span class="material-symbols-outlined symbol-sm">hub</span>
-              {{ currentCluster?.emoji || '❔' }} {{ currentCluster?.name || ticket.clusterKey || 'Chưa chọn cụm' }}
-            </span>
             <span class="flex gap-2" style="align-items: center;">
               <span class="material-symbols-outlined symbol-sm">label</span>
               {{ ticket.option?.emoji || '◈' }} {{ ticket.option?.name || '—' }}
@@ -651,25 +1040,39 @@ function renderTicketHTML(t, msgs) {
               <span class="muted text-sm">· {{ messages.length }} tin nhắn</span>
             </div>
 
-            <!-- Search inline -->
-            <Transition name="route">
-              <div v-if="searchOpen" class="flex gap-2" style="align-items: center; flex: 1; max-width: 360px;">
-                <input
-                  data-tx-search v-model="searchTerm"
-                  placeholder="Tìm trong transcript..."
-                  style="flex: 1; padding: 6px 12px; font-size: 12px; border-radius: 999px;"
-                />
-                <span v-if="searchTerm" class="muted text-xs">{{ searchMatches.length }}</span>
-                <button class="topnav-btn" @click="searchOpen = false">
-                  <span class="material-symbols-outlined symbol-sm">close</span>
-                </button>
-              </div>
-            </Transition>
+            <div class="flex gap-2" style="align-items: center;">
+              <!-- Toggle Internal Notes -->
+              <button
+                type="button"
+                :class="['topnav-btn', { active: showInternalNotes }]"
+                :style="showInternalNotes ? 'color: var(--warning-2, #f59e0b); background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.3);' : 'opacity: 0.65;'"
+                @click="showInternalNotes = !showInternalNotes"
+                :title="showInternalNotes ? 'Ẩn ghi chú nội bộ' : 'Hiện ghi chú nội bộ'"
+              >
+                <span class="material-symbols-outlined symbol-sm">lock</span>
+                <span style="font-size: 11px; margin-left: 4px; font-weight: 600;">Ghi chú ({{ internalNotesCount }})</span>
+              </button>
 
-            <span v-if="!isClosed" class="badge badge-green" style="font-size: 10px;">
-              <span style="width:6px;height:6px;border-radius:50%;background:var(--success-2);box-shadow:0 0 8px var(--success-2);"></span>
-              LIVE
-            </span>
+              <!-- Search inline -->
+              <Transition name="route">
+                <div v-if="searchOpen" class="flex gap-2" style="align-items: center; flex: 1; max-width: 360px;">
+                  <input
+                    data-tx-search v-model="searchTerm"
+                    placeholder="Tìm trong transcript..."
+                    style="flex: 1; padding: 6px 12px; font-size: 12px; border-radius: 999px;"
+                  />
+                  <span v-if="searchTerm" class="muted text-xs">{{ searchMatches.length }}</span>
+                  <button class="topnav-btn" @click="searchOpen = false">
+                    <span class="material-symbols-outlined symbol-sm">close</span>
+                  </button>
+                </div>
+              </Transition>
+
+              <span v-if="!isClosed" class="badge badge-green" style="font-size: 10px;">
+                <span style="width:6px;height:6px;border-radius:50%;background:var(--success-2);box-shadow:0 0 8px var(--success-2);"></span>
+                LIVE
+              </span>
+            </div>
           </div>
 
           <!-- Search results -->
@@ -679,7 +1082,7 @@ function renderTicketHTML(t, msgs) {
                 v-for="m in searchMatches.slice(0, 8)" :key="'s-' + m.id"
                 @click="jumpToMatch(m.id)"
                 style="padding: 6px 10px; cursor: pointer; border-radius: 8px; font-size: 11px;"
-                class="interactive-row"
+                onmouseover="this.style.background='var(--surface-container-high)'" onmouseout="this.style.background=''"
               >
                 <strong>{{ m.authorName }}</strong>
                 <span class="muted2"> · {{ fmtTime(m.timestamp) }}</span>
@@ -690,12 +1093,12 @@ function renderTicketHTML(t, msgs) {
 
           <!-- Messages list -->
           <div ref="transcriptEl" style="flex: 1; overflow-y: auto; padding: 12px;">
-            <div v-if="!messages.length" class="empty">
+            <div v-if="!displayedMessages.length" class="empty">
               <span class="material-symbols-outlined" style="font-size: 32px; opacity: 0.4;">chat_bubble_outline</span>
-              <div style="margin-top: 8px;">Chưa có tin nhắn</div>
+              <div style="margin-top: 8px;">{{ messages.length ? 'Không có tin nhắn phù hợp với bộ lọc' : 'Chưa có tin nhắn' }}</div>
             </div>
-            <div v-for="m in messages" :key="m.id" :id="`msg-${m.id}`" :class="['msg', { bot: m.isBot, 'msg-staff': !m.isBot && m.authorId !== ticket.creatorId, 'msg-internal': m.isInternal }]">
-              <img v-if="safeAvatar(m.authorAvatar)" :src="safeAvatar(m.authorAvatar)" class="avatar" alt="" referrerpolicy="no-referrer" loading="lazy" />
+            <div v-for="m in displayedMessages" :key="m.id" :id="`msg-${m.id}`" :class="['msg', { bot: m.isBot, 'msg-staff': !m.isBot && m.authorId !== ticket.creatorId, 'msg-internal': m.isInternal }]">
+              <img v-if="m.authorAvatar" :src="m.authorAvatar" class="avatar" />
               <div v-else class="avatar" style="display: grid; place-items: center; font-weight: 700; font-size: 13px; background: var(--primary-container); color: var(--on-primary);">
                 {{ (m.authorName || '?')[0].toUpperCase() }}
               </div>
@@ -703,12 +1106,14 @@ function renderTicketHTML(t, msgs) {
                 <div>
                   <span class="author">{{ m.authorName }}</span>
                   <span v-if="m.isBot" class="badge badge-brand" style="margin-left: 6px; font-size: 9px; padding: 1px 5px;">BOT</span>
-                  <span v-if="m.isInternal" class="badge badge-warning" style="margin-left: 6px; font-size: 9px; padding: 1px 5px;">NỘI BỘ</span>
+                  <span v-if="m.isInternal" class="badge badge-amber" style="margin-left: 6px; font-size: 9px; padding: 1px 5px; display: inline-flex; align-items: center; gap: 2px;">
+                    <span class="material-symbols-outlined" style="font-size: 11px;">lock</span> GHI CHÚ NỘI BỘ
+                  </span>
                   <span class="time">{{ fmtTime(m.timestamp) }}</span>
                 </div>
                 <div class="content">
-                  <template v-for="(part, partIndex) in messageParts(m.content)" :key="`${m.id}-part-${partIndex}`">
-                    <mark v-if="part.match" class="search-highlight">{{ part.text }}</mark>
+                  <template v-for="(part, idx) in splitContent(m.content)" :key="idx">
+                    <mark v-if="part.isMatch" style="background: var(--primary); color: var(--on-primary); padding: 0 3px; border-radius: 3px;">{{ part.text }}</mark>
                     <span v-else>{{ part.text }}</span>
                   </template>
                 </div>
@@ -716,13 +1121,11 @@ function renderTicketHTML(t, msgs) {
                   <a
                     v-for="a in messageFiles(m)"
                     :key="a.url"
-                    :href="a.safeUrl"
+                    :href="a.url"
                     target="_blank"
-                    rel="noopener noreferrer nofollow"
-                    referrerpolicy="no-referrer"
                     :class="['media-file', { image: isImageFile(a) }]"
                   >
-                    <img v-if="isImageFile(a)" :src="a.safeUrl" :alt="a.name || 'attachment'" loading="lazy" referrerpolicy="no-referrer" />
+                    <img v-if="isImageFile(a)" :src="a.url" :alt="a.name || 'attachment'" loading="lazy" />
                     <span v-else class="material-symbols-outlined">attach_file</span>
                     <strong>{{ a.name || 'Attachment' }}</strong>
                   </a>
@@ -732,18 +1135,16 @@ function renderTicketHTML(t, msgs) {
                   <a
                     v-for="e in messageEmbeds(m)"
                     :key="`${m.id}-embed-${e.index}`"
-                    :href="embedHref(e) || undefined"
-                    :target="embedHref(e) ? '_blank' : undefined"
-                    :rel="embedHref(e) ? 'noopener noreferrer nofollow' : undefined"
-                    referrerpolicy="no-referrer"
+                    :href="e.url || e.image || e.thumbnail || undefined"
+                    :target="e.url || e.image || e.thumbnail ? '_blank' : undefined"
                     class="embed-card"
                   >
-                    <img v-if="e.safeThumbnail" :src="e.safeThumbnail" alt="" class="embed-thumb" loading="lazy" referrerpolicy="no-referrer" />
+                    <img v-if="e.thumbnail" :src="e.thumbnail" alt="" class="embed-thumb" loading="lazy" />
                     <div class="embed-body">
                       <small v-if="e.provider || e.author">{{ e.provider || e.author }}</small>
                       <strong v-if="e.title">{{ e.title }}</strong>
                       <p v-if="e.description">{{ e.description }}</p>
-                      <img v-if="e.safeImage" :src="e.safeImage" alt="" class="embed-image" loading="lazy" referrerpolicy="no-referrer" />
+                      <img v-if="e.image" :src="e.image" alt="" class="embed-image" loading="lazy" />
                       <small v-if="e.footer">{{ e.footer }}</small>
                     </div>
                   </a>
@@ -753,7 +1154,7 @@ function renderTicketHTML(t, msgs) {
           </div>
 
           <!-- Reply composer (INSIDE transcript card khi không closed) -->
-          <div v-if="!isClosed && canReply" style="position: relative; border-top: 1px solid var(--outline-variant); padding: 12px 14px; background: var(--surface-container);">
+          <div v-if="!isClosed" style="position: relative; border-top: 1px solid var(--outline-variant); padding: 12px 14px; background: var(--surface-container);">
             <!-- Canned Response Autocomplete Composer Popup -->
             <div v-if="autoCompleteActive && matchedCanned.length" class="canned-autocomplete">
               <div
@@ -774,20 +1175,25 @@ function renderTicketHTML(t, msgs) {
                 ref="replyEl"
                 v-model="replyDraft"
                 @keydown="onComposerKeydown"
-                placeholder="Reply như staff... (gõ / để chèn canned, Ctrl+Enter để gửi)"
+                placeholder="Reply như staff hoặc lưu ghi chú nội bộ... (gõ / để chèn canned, Ctrl+Enter để gửi reply)"
                 style="flex: 1; min-height: 50px; max-height: 200px; font-size: 13px; resize: vertical;"
               ></textarea>
               <div class="flex" style="flex-direction: column; gap: 6px;">
-                <button class="topnav-btn" @click="cannedOpen = !cannedOpen" title="Canned responses">
-                  <span class="material-symbols-outlined">format_quote</span>
-                </button>
-                <StButton variant="primary" size="sm" icon :disabled="!replyDraft.trim() || replying" @click="sendReply" :title="replying ? 'Đang gửi...' : 'Gửi (Ctrl+Enter)'">
+                <div class="flex gap-1" style="align-items: center;">
+                  <button class="topnav-btn" @click="cannedOpen = !cannedOpen" title="Canned responses">
+                    <span class="material-symbols-outlined">format_quote</span>
+                  </button>
+                  <StButton variant="warning" size="sm" :disabled="!replyDraft.trim() || sendingInternal" @click="sendInternalNote" :title="sendingInternal ? 'Đang lưu...' : 'Lưu ghi chú nội bộ (chỉ Staff thấy)'">
+                    <span class="material-symbols-outlined symbol-sm">lock</span>
+                  </StButton>
+                </div>
+                <StButton variant="primary" size="sm" icon :disabled="!replyDraft.trim() || replying" @click="sendReply" :title="replying ? 'Đang gửi...' : 'Gửi reply (Ctrl+Enter)'">
                   <span class="material-symbols-outlined symbol-sm">{{ replying ? 'progress_activity' : 'send' }}</span>
                 </StButton>
               </div>
             </div>
             <div class="muted text-xs mt-2">
-              Biến: <code>{user}</code> <code>{ticketNum}</code> <code>{staff}</code> · Tin nhắn sẽ gửi vào Discord channel
+              Biến: <code>{user}</code> <code>{ticketNum}</code> <code>{staff}</code> <code>{option}</code> <code>{cluster}</code> <code>{serverIp}</code> · Bấm nút khóa để lưu ghi chú nội bộ
             </div>
 
             <!-- Canned dropdown -->
@@ -798,7 +1204,7 @@ function renderTicketHTML(t, msgs) {
                   v-for="c in cannedList" :key="c.id"
                   @click="useCanned(c)"
                   style="padding: 8px 12px; cursor: pointer; border-bottom: 1px solid var(--outline-variant);"
-                class="interactive-row"
+                  onmouseover="this.style.background='var(--surface-variant)'" onmouseout="this.style.background=''"
                 >
                   <div style="font-size: 12px; font-weight: 600;">
                     <code style="background: transparent; color: var(--primary);">/{{ c.shortcut }}</code> {{ c.title }}
@@ -809,28 +1215,14 @@ function renderTicketHTML(t, msgs) {
             </Transition>
           </div>
 
-          <div v-if="!isClosed && canWriteInternal" class="internal-composer">
-            <textarea
-              v-model="internalDraft"
-              maxlength="4000"
-              placeholder="Ghi chú nội bộ — chỉ staff có quyền mới thấy..."
-              @keydown.ctrl.enter.prevent="sendInternalMessage"
-              @keydown.meta.enter.prevent="sendInternalMessage"
-            ></textarea>
-            <StButton variant="ghost" size="sm" :disabled="!internalDraft.trim() || sendingInternal" @click="sendInternalMessage">
-              <span class="material-symbols-outlined symbol-sm">lock_note</span>
-              {{ sendingInternal ? 'Đang lưu...' : 'Lưu nội bộ' }}
-            </StButton>
-          </div>
-
           <!-- Closed state — gợi ý download -->
-          <div v-if="isClosed" style="border-top: 1px solid var(--outline-variant); padding: 14px; background: var(--surface-container); text-align: center;">
+          <div v-else style="border-top: 1px solid var(--outline-variant); padding: 14px; background: var(--surface-container); text-align: center;">
             <span class="material-symbols-outlined" style="vertical-align: middle; color: var(--outline);">lock</span>
             <span class="muted text-sm" style="margin: 0 8px;">Ticket đã đóng, không gửi tin nhắn được nữa.</span>
-            <StButton v-if="canExport" variant="ghost" size="sm" @click="downloadTranscript">
+            <StButton variant="ghost" size="sm" @click="downloadTranscript">
               <span class="material-symbols-outlined symbol-sm">download</span> Tải .md
             </StButton>
-            <StButton v-if="canExport" variant="ghost" size="sm" @click="downloadHTMLTranscript" style="margin-left: 8px;">
+            <StButton variant="ghost" size="sm" @click="downloadHTMLTranscript" style="margin-left: 8px;">
               <span class="material-symbols-outlined symbol-sm">html</span> Tải HTML
             </StButton>
           </div>
@@ -839,6 +1231,65 @@ function renderTicketHTML(t, msgs) {
 
       <!-- RIGHT: Sidebar info -->
       <div style="display: flex; flex-direction: column; gap: 14px; position: sticky; top: calc(var(--topnav-h) + 24px);">
+
+        <!-- Dual SLA Monitoring Card -->
+        <div v-if="slaMetrics" class="card" style="border-left: 3px solid var(--primary); padding: 16px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+            <h3 class="sidebar-section-title" style="margin: 0;">
+              <span class="material-symbols-outlined symbol-sm">timer</span>
+              Theo dõi SLA
+            </h3>
+            <span :class="['badge', slaMetrics.statusBadge.class]" style="font-size: 11px;">
+              {{ slaMetrics.statusBadge.label }}
+            </span>
+          </div>
+
+          <!-- 1. First Response SLA -->
+          <div style="margin-bottom: 14px;">
+            <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px;">
+              <span class="muted">Phản hồi ban đầu</span>
+              <span v-if="slaMetrics.hasResp" :class="slaMetrics.respBreached ? 'text-red' : 'text-green'" style="font-weight: 600;">
+                {{ slaMetrics.respBreached ? '✗ Trễ' : '✓ Đạt' }} ({{ slaMetrics.respElapsed }}m / {{ slaMetrics.respTarget }}m)
+              </span>
+              <span v-else :class="slaMetrics.respBreached ? 'text-red' : (slaMetrics.respRemaining <= 15 ? 'text-yellow' : 'text-green')" style="font-weight: 600;">
+                {{ slaMetrics.respBreached ? `🚨 Quá hạn ${Math.abs(slaMetrics.respRemaining)}m` : `⚡ Còn ${slaMetrics.respRemaining}m` }}
+              </span>
+            </div>
+            <div style="background: var(--surface-container-high); border-radius: 4px; height: 6px; overflow: hidden;">
+              <div
+                :style="{
+                  width: `${slaMetrics.respPercent}%`,
+                  height: '100%',
+                  background: slaMetrics.respBreached ? 'var(--red, #ef4444)' : (slaMetrics.respPercent > 80 ? 'var(--yellow, #f59e0b)' : 'var(--green, #10b981)'),
+                  transition: 'width 0.3s ease'
+                }"
+              ></div>
+            </div>
+          </div>
+
+          <!-- 2. Resolution SLA -->
+          <div>
+            <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px;">
+              <span class="muted">Thời gian giải quyết</span>
+              <span v-if="slaMetrics.isClosed" :class="slaMetrics.resolBreached ? 'text-red' : 'text-green'" style="font-weight: 600;">
+                {{ slaMetrics.resolBreached ? '✗ Trễ' : '✓ Đạt' }} ({{ Math.round(slaMetrics.resolElapsed / 60) }}h / {{ Math.round(slaMetrics.resolTarget / 60) }}h)
+              </span>
+              <span v-else :class="slaMetrics.resolBreached ? 'text-red' : (slaMetrics.resolRemaining <= 60 ? 'text-yellow' : 'text-green')" style="font-weight: 600;">
+                {{ slaMetrics.resolBreached ? `🚨 Quá hạn ${Math.abs(Math.round(slaMetrics.resolRemaining / 60))}h` : `⌛ Còn ${Math.round(slaMetrics.resolRemaining / 60)}h ${slaMetrics.resolRemaining % 60}m` }}
+              </span>
+            </div>
+            <div style="background: var(--surface-container-high); border-radius: 4px; height: 6px; overflow: hidden;">
+              <div
+                :style="{
+                  width: `${slaMetrics.resolPercent}%`,
+                  height: '100%',
+                  background: slaMetrics.resolBreached ? 'var(--red, #ef4444)' : (slaMetrics.resolPercent > 80 ? 'var(--yellow, #f59e0b)' : 'var(--green, #10b981)'),
+                  transition: 'width 0.3s ease'
+                }"
+              ></div>
+            </div>
+          </div>
+        </div>
 
         <!-- Form data nếu có -->
         <div v-if="formDataParsed && formDataParsed.length" class="card">
@@ -862,55 +1313,10 @@ function renderTicketHTML(t, msgs) {
             <button v-for="p in ['normal','high','urgent']" :key="p"
               :class="['chip', { active: ticket.priority === p }]"
               style="flex: 1; justify-content: center; font-size: 11px; padding: 6px 8px;"
-              :disabled="isClosed || !canSetPriority"
-              @click="canSetPriority && !isClosed && setPriority(p)">
+              :disabled="isClosed"
+              @click="!isClosed && setPriority(p)">
               {{ p.toUpperCase() }}
             </button>
-          </div>
-        </div>
-
-        <!-- Workflow + AI -->
-        <div class="card">
-          <h3 class="sidebar-section-title">
-            <span class="material-symbols-outlined symbol-sm">account_tree</span>
-            Workflow & AI
-          </h3>
-          <div v-if="canManageWorkflow" class="flex gap-2" style="flex-wrap: wrap;">
-            <button
-              v-for="state in [
-                { value: 'waiting_staff', label: 'Chờ Staff' },
-                { value: 'waiting_user', label: 'Chờ Member' },
-                { value: 'ai_assisting', label: 'AI hỗ trợ' },
-                { value: 'resolved', label: 'Đã xử lý' },
-              ]"
-              :key="state.value"
-              :class="['chip', { active: ticket.workflowStatus === state.value }]"
-              style="font-size: 11px; padding: 6px 8px;"
-              :disabled="isClosed"
-              @click="!isClosed && setWorkflowStatus(state.value)">
-              {{ state.label }}
-            </button>
-          </div>
-          <StButton v-if="canManageWorkflow" variant="ghost" size="sm" style="margin-top: 10px; width: 100%;" :disabled="isClosed" @click="toggleTicketAi">
-            <span class="material-symbols-outlined symbol-sm">smart_toy</span>
-            {{ ticket.aiPaused ? 'Bật lại AI trong ticket' : 'Tạm dừng AI trong ticket' }}
-          </StButton>
-          <div v-if="ticket.aiSummary" class="muted text-xs" style="margin-top: 10px; white-space: pre-wrap; line-height: 1.45;">
-            <strong>Tóm tắt AI:</strong> {{ ticket.aiSummary }}
-          </div>
-          <div v-if="ticket.aiLastTriageAt" class="ai-triage-box">
-            <div class="flex gap-2" style="justify-content:space-between;align-items:center;">
-              <strong>AI Triage</strong>
-              <span :class="['chip', { active: ticket.aiNeedsHuman }]">{{ ticket.aiNeedsHuman ? 'Cần Staff' : 'AI có thể hỗ trợ' }}</span>
-            </div>
-            <div class="muted text-xs" style="margin-top:7px;line-height:1.55;">
-              Triage {{ Math.round((ticket.aiTriageConfidence || 0) * 100) }}% · Evidence {{ Math.round((ticket.aiEvidenceScore || 0) * 100) }}%
-              <template v-if="aiTriage.priority"> · Gợi ý {{ String(aiTriage.priority).toUpperCase() }}</template>
-            </div>
-            <div v-if="aiMissingInfo.length" class="muted text-xs" style="margin-top:7px;line-height:1.5;">
-              <strong>Còn thiếu:</strong> {{ aiMissingInfo.join(' • ') }}
-            </div>
-            <div v-if="aiTriage.escalationReason" class="muted text-xs" style="margin-top:7px;line-height:1.5;">{{ aiTriage.escalationReason }}</div>
           </div>
         </div>
 
@@ -920,28 +1326,30 @@ function renderTicketHTML(t, msgs) {
             <span class="material-symbols-outlined symbol-sm">sell</span>
             Tags
           </h3>
-          <template v-if="canEditTags">
-            <input v-model="tagsDraft" placeholder="urgent, refund, bug..." style="width: 100%; font-size: 12px;" :disabled="isClosed" />
-            <div class="muted text-xs mt-2">Phân cách bằng dấu phẩy</div>
-            <StButton variant="ghost" size="sm" style="margin-top: 8px; width: 100%;" :disabled="isClosed" @click="saveTags">
-              <span class="material-symbols-outlined symbol-sm">save</span> Lưu
-            </StButton>
-          </template>
-          <div v-else class="flex gap-2" style="flex-wrap: wrap;">
-            <span v-for="tag in tagsList" :key="tag" class="chip">{{ tag }}</span>
-            <span v-if="!tagsList.length" class="muted text-xs">Chưa có tag</span>
-          </div>
+          <input v-model="tagsDraft" placeholder="urgent, refund, bug..." style="width: 100%; font-size: 12px;" :disabled="isClosed" />
+          <div class="muted text-xs mt-2">Phân cách bằng dấu phẩy</div>
+          <StButton variant="ghost" size="sm" style="margin-top: 8px; width: 100%;" :disabled="isClosed" @click="saveTags">
+            <span class="material-symbols-outlined symbol-sm">save</span> Lưu
+          </StButton>
+        </div>
+
+        <div v-if="auth.can('ticket.viewInternal')" class="card">
+          <h3 class="sidebar-section-title">Tóm tắt AI · nội bộ</h3>
+          <p class="text-sm" style="white-space: pre-wrap; overflow-wrap: anywhere;">{{ summaryPreview?.summary || ticket.aiSummary || 'Chưa có tóm tắt.' }}</p>
+          <p v-if="summaryPreview" class="muted text-xs">Bản nháp từ một phần hội thoại. Đọc và kiểm tra trước khi lưu.</p>
+          <StButton variant="ghost" size="sm" :disabled="summaryBusy" @click="previewAiSummary">{{ summaryBusy ? 'Đang xử lý…' : 'Tạo tóm tắt' }}</StButton>
+          <StButton v-if="summaryPreview && auth.can('ticket.workflow')" size="sm" :disabled="summaryBusy" @click="approveAiSummary">Duyệt và lưu</StButton>
         </div>
 
         <!-- Internal note -->
-        <div v-if="canViewInternal" class="card">
+        <div class="card">
           <h3 class="sidebar-section-title">
             <span class="material-symbols-outlined symbol-sm">edit_note</span>
             Ghi chú nội bộ
             <span class="muted text-xs" style="font-weight: 400; margin-left: auto;">staff only</span>
           </h3>
-          <textarea v-model="noteDraft" style="width: 100%; min-height: 80px; font-size: 13px;" placeholder="Chỉ staff thấy..." :readonly="!canEditNote"></textarea>
-          <StButton v-if="canEditNote" variant="ghost" size="sm" style="margin-top: 8px; width: 100%;" @click="saveNote">
+          <textarea v-model="noteDraft" style="width: 100%; min-height: 80px; font-size: 13px;" placeholder="Chỉ staff thấy..."></textarea>
+          <StButton variant="ghost" size="sm" style="margin-top: 8px; width: 100%;" @click="saveNote">
             <span class="material-symbols-outlined symbol-sm">save</span> Lưu ghi chú
           </StButton>
         </div>
@@ -983,7 +1391,7 @@ function renderTicketHTML(t, msgs) {
             </div>
             <div class="detail-row">
               <span class="muted">Tổng thời gian</span>
-              <span :style="{ color: slaColor, fontWeight: 600 }">{{ timeSince(ticket.openedAt) }}</span>
+              <span :style="{ color: slaMetrics?.isOverallBreached ? 'var(--red, #ef4444)' : 'var(--green, #10b981)', fontWeight: 600 }">{{ timeSince(ticket.openedAt) }}</span>
             </div>
           </div>
         </div>
@@ -1010,7 +1418,7 @@ function renderTicketHTML(t, msgs) {
             <div style="display: flex; flex-direction: column; gap: 4px;">
               <RouterLink v-for="s in similarTickets.slice(0, 5)" :key="s.id" :to="`/tickets/${s.id}`"
                 style="padding: 6px 10px; border-radius: var(--r-sm); font-size: 12px; transition: background 150ms;"
-                class="interactive-row"
+                onmouseover="this.style.background='var(--surface-variant)'" onmouseout="this.style.background=''"
               >
                 <strong style="color: var(--primary);">#{{ String(s.ticketNum).padStart(4, '0') }}</strong>
                 <span class="muted" style="margin-left: 4px;">{{ s.creatorName }}</span>
@@ -1020,28 +1428,8 @@ function renderTicketHTML(t, msgs) {
           </div>
         </div>
 
-
-        <!-- Ticket routing / move history -->
-        <div v-if="ticket.moveCount || moveHistory.length" class="card">
-          <h3 class="sidebar-section-title">
-            <span class="material-symbols-outlined symbol-sm">drive_file_move</span>
-            Routing history ({{ ticket.moveCount || moveHistory.length }})
-          </h3>
-          <div v-if="!moveHistory.length" class="muted text-xs">Ticket đã từng được chuyển mục nhưng chưa tải được chi tiết.</div>
-          <div v-else style="display:flex;flex-direction:column;gap:8px;">
-            <div v-for="move in moveHistory.slice(0, 10)" :key="move.id" style="padding:8px 0;border-bottom:1px solid var(--outline-variant);font-size:12px;">
-              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                <strong>{{ move.fromOptionName || 'Không rõ' }}</strong>
-                <span class="material-symbols-outlined" style="font-size:14px;color:var(--outline);">arrow_forward</span>
-                <strong style="color:var(--primary);">{{ move.toOptionName }}</strong>
-              </div>
-              <div class="muted text-xs" style="margin-top:3px;">{{ move.movedByName }} · {{ fmtTime(move.createdAt) }}</div>
-            </div>
-          </div>
-        </div>
-
         <!-- Activity timeline -->
-        <div v-if="canViewAudit" class="card">
+        <div class="card">
           <h3 class="sidebar-section-title">
             <span class="material-symbols-outlined symbol-sm">history</span>
             Activity ({{ auditEntries.length }})
@@ -1246,17 +1634,18 @@ code {
   background: var(--surface-container);
 }
 
-.interactive-row:hover { background: var(--surface-variant); }
-.search-highlight { background: var(--primary); color: var(--on-primary); padding: 0 2px; border-radius: 3px; }
-.msg-internal { border: 1px dashed var(--warning-2); background: color-mix(in srgb, var(--warning-2), transparent 92%); }
-.internal-composer { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px; border-top: 1px dashed var(--warning-2); background: color-mix(in srgb, var(--warning-2), transparent 94%); }
-.internal-composer textarea { flex: 1; min-height: 44px; max-height: 150px; resize: vertical; }
-
 @media (max-width: 640px) {
   .close-type-grid {
     grid-template-columns: 1fr;
   }
 }
 
-.ai-triage-box { margin-top:10px; padding:10px; border:1px solid var(--outline-variant); border-radius:12px; background:var(--surface-container-high); }
+.msg.msg-internal {
+  background: rgba(245, 158, 11, 0.08);
+  border-left: 3px solid #f59e0b;
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+.msg.msg-internal:hover {
+  background: rgba(245, 158, 11, 0.14);
+}
 </style>

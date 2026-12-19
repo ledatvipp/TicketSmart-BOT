@@ -4,8 +4,14 @@ import {
   ButtonStyle,
   EmbedBuilder,
 } from 'discord.js';
+import { isAdminAiOnly } from '../../intelligence/ai-policy.js';
 import { routeIntent } from '../../intelligence/intentRouter.js';
-import { composeGroundedAnswer } from '../../intelligence/groundedAnswer.js';
+import { composeGroundedAnswer, generateGroundedTriageOrAnswer } from '../../intelligence/groundedAnswer.js';
+import { redactLearningText } from '../../smartlearn/resolvedTicketLearning.js';
+import {
+  canonicalizeVietnameseQuestion,
+  isCasualOrBanterQuestion,
+} from '../../smartlearn/smartLearnQualityGate.js';
 import { evaluateKnowledgeEvidence } from '../../intelligence/evidenceQuality.js';
 import { mergeTicketTags, shouldRaisePriority, triageTicketIssue } from '../../intelligence/ticketTriage.js';
 import { searchKnowledgeBase } from '../utils/api.js';
@@ -28,6 +34,7 @@ import logger from '../utils/logger.js';
 import { invalidate } from '../utils/ticketCache.js';
 import { clusterColor, clusterLabel, getDefaultCluster, mergeClusters } from '../../clusters/clusterCatalog.js';
 import { queueSmartLearnCandidate } from './smartLearnHandler.js';
+import { BotGuard } from '../security/botGuard.js';
 
 const inFlight = new Set();
 
@@ -47,8 +54,7 @@ function articleSource(article) {
 }
 
 function fallbackGuide(intent, article, maxChars) {
-  const text = [article?.summary, intent?.response].filter(Boolean).join('\n');
-  return clean(text || 'Mình chưa có đủ dữ liệu để trả lời chắc chắn.', maxChars);
+  return clean(article?.summary || 'Mình chưa có tài liệu đã duyệt đủ căn cứ. Staff sẽ kiểm tra yêu cầu của bạn.', maxChars);
 }
 
 function issueSummary(content, intent) {
@@ -111,13 +117,14 @@ function escalationRoleIds(config, cluster) {
   return [...new Set(ids)].slice(0, 10);
 }
 
-async function maybeAutoEscalate(channel, ticket, config, cluster, triage) {
-  if (config.ticketAiAutoEscalateSensitive !== true || !triage?.needsHuman) return null;
+async function maybeAutoEscalate(channel, ticket, config, cluster, triage, options = {}) {
+  const needsHuman = Boolean(triage?.needsHuman || options.needsHuman);
+  if (config.ticketAiAutoEscalateSensitive !== true || !needsHuman) return null;
   const previous = ticket.lastEscalatedAt ? new Date(ticket.lastEscalatedAt).getTime() : 0;
   if (previous && Date.now() - previous < 30 * 60_000) return null;
   const roleIds = escalationRoleIds(config, cluster);
   if (!roleIds.length) return null;
-  const reason = clean(triage.escalationReason || triage.summary || 'Ticket cần staff kiểm tra', 300);
+  const reason = clean(options.reason || triage?.escalationReason || triage?.summary || 'Ticket cần staff kiểm tra', 300);
   await channel.send({
     content: `${roleIds.map((id) => `<@&${id}>`).join(' ')} 🚨 **AI triage cần người xử lý:** ${reason}`,
     allowedMentions: { roles: roleIds },
@@ -126,6 +133,8 @@ async function maybeAutoEscalate(channel, ticket, config, cluster, triage) {
 }
 
 export async function answerTicketQuestion({ channel, user, ticket, content, config, sourceMessageId = null, explicit = false }) {
+  if (isAdminAiOnly(config)) return { handled: false, reason: 'admin_only' };
+  content = redactLearningText(content, 4000);
   const key = `${channel.id}:${user.id}`;
   if (inFlight.has(key)) return { handled: false, reason: 'in_flight' };
   inFlight.add(key);
@@ -139,8 +148,9 @@ export async function answerTicketQuestion({ channel, user, ticket, content, con
     ]);
     const history = (Array.isArray(aiContext?.history) ? aiContext.history : [])
       .filter((item) => !sourceMessageId || item.messageId !== sourceMessageId)
+      .map((item) => ({ ...item, content: redactLearningText(item.content, 1800) }))
       .slice(-(Number(config.ticketAiContextMessages) || 8));
-    const ticketMemory = clean(aiContext?.ticket?.aiSummary || ticket.aiSummary || '', 700);
+    const ticketMemory = redactLearningText(aiContext?.ticket?.aiSummary || ticket.aiSummary || '', 700);
     const clusters = mergeClusters(clusterRows);
     const cluster = clusters.find((item) => item.key === ticket.clusterKey) || getDefaultCluster(ticket.clusterKey);
     const routerConfig = {
@@ -196,70 +206,74 @@ export async function answerTicketQuestion({ channel, user, ticket, content, con
 
     const confident = (intent.confidence || 0) >= (Number(config.ticketAiMinConfidence) || 0.78);
     const needsClarification = Boolean(intent.needsClarification || !confident || intent.key === 'UNKNOWN_SUPPORT');
+    const shouldComposeAnswer = !needsClarification && !safety.humanRequired && Boolean(article);
 
-    if (!needsClarification && !safety.humanRequired && article) {
-      grounded = await composeGroundedAnswer(content, knowledge.results, {
-        ...config,
-        smartAnswerMaxChars: maxChars,
-      }, { intents: [intent], context: { cluster, history, ticketSummary: ticketMemory } });
+    // Chạy song song sinh câu trả lời / grounded triage và issue triage để tăng tốc gấp đôi, giảm thời gian chờ
+    const [groundedResult, triageResult] = await Promise.all([
+      generateGroundedTriageOrAnswer(
+        content,
+        knowledge.results,
+        { cluster, ticket, intent, history, ticketSummary: ticketMemory },
+        { ...config, smartAnswerMaxChars: maxChars },
+      ),
+      triageTicketIssue({ content, intent, cluster, evidence, history, ticketSummary: ticketMemory, config }),
+    ]);
+
+    grounded = groundedResult;
+    const triage = triageResult;
+    const triageThreshold = Number(config.ticketAiTriageMinConfidence) || 0.75;
+    const triageTrusted = Number(triage.confidence || 0) >= triageThreshold;
+    const humanRequired = Boolean(safety.humanRequired || triage.needsHuman || grounded?.needsHuman);
+    const checklist = triage.missingInfo?.length
+      ? triage.missingInfo
+      : (grounded?.missingInfo?.length ? grounded.missingInfo : compactChecklistForIntent(intent.key));
+
+    if (shouldComposeAnswer && grounded?.answer && grounded?.sufficient) {
       answer = clean(grounded.answer, maxChars);
     } else if (!needsClarification && !safety.humanRequired && intent.key !== 'UNKNOWN_SUPPORT') {
-      // Rule response is allowed; weak KB content is deliberately not exposed as an answer.
+      // Without verified knowledge, keep the issue with staff.
       answer = fallbackGuide(intent, null, maxChars);
     }
 
-    const triage = await triageTicketIssue({ content, intent, cluster, evidence, history, ticketSummary: ticketMemory, config });
-    const triageThreshold = Number(config.ticketAiTriageMinConfidence) || 0.75;
-    const triageTrusted = Number(triage.confidence || 0) >= triageThreshold;
-    const humanRequired = Boolean(safety.humanRequired || triage.needsHuman);
-    const checklist = triage.missingInfo?.length ? triage.missingInfo : compactChecklistForIntent(intent.key);
     const title = needsClarification
       ? '❓ Xác nhận nhanh'
       : humanRequired
-        ? '🛡️ Đã triage • Cần Staff'
+        ? '🛡️ Cần staff kiểm tra'
         : '🤖 Trả lời nhanh';
-    const description = needsClarification
-      ? 'Mình chưa đủ chắc để hướng dẫn. Hãy bấm đúng lựa chọn bên dưới.'
+    const rawDescription = needsClarification
+      ? (grounded?.clarifyingQuestions?.[0] || 'Mình chưa đủ chắc để hướng dẫn. Hãy bấm đúng lựa chọn bên dưới.')
       : safety.humanRequired
         ? clean(intent.response || 'AI đã thu thập thông tin và chuyển Staff kiểm tra.', 320)
-        : answer || (evidence.sufficient === false
-          ? 'Knowledge Base chưa đủ bằng chứng để AI trả lời chắc chắn. Mình đã ghi nhận và chuyển nội dung cho staff kiểm tra.'
+        : answer || (evidence.sufficient === false || !grounded?.sufficient
+          ? 'Mình chưa đủ thông tin để trả lời chắc chắn. Staff sẽ kiểm tra yêu cầu của bạn.'
           : fallbackGuide(intent, null, maxChars));
+    const description = BotGuard.sanitizeAiOutput(rawDescription);
 
     const embed = new EmbedBuilder()
       .setColor(humanRequired ? 0xf39c12 : needsClarification ? 0x95a5a6 : clusterColor(cluster, 0x5865f2))
-      .setAuthor({ name: cluster ? `IS7MC Ticket AI • ${cluster.name}` : 'IS7MC Ticket AI' })
+      .setAuthor({ name: cluster ? `Trợ lý hỗ trợ · ${cluster.name}` : 'Trợ lý hỗ trợ' })
       .setTitle(title)
       .setDescription(clean(description, maxChars + 160))
       .addFields({
-        name: '🎯 BOT ĐANG HIỂU',
+        name: 'Yêu cầu',
         value: [
           `• **Cụm:** ${clusterLabel(cluster)}`,
           `• **Vấn đề:** ${clean(intent.label || intent.key, 80)}`,
-          `• **Intent:** ${Math.round((intent.confidence || 0) * 100)}%`,
-          `• **Evidence:** ${Math.round((evidence.evidenceScore || 0) * 100)}%`,
-          `• **Triage:** ${Math.round((triage.confidence || 0) * 100)}%`,
         ].join('\n').slice(0, 1024),
         inline: false,
       })
-      .setFooter({ text: humanRequired ? 'AI triage + evidence gate • Staff quyết định' : 'Grounded support • Bấm nút để tiếp tục' })
+      .setFooter({ text: humanRequired ? 'Staff sẽ kiểm tra và quyết định kết quả.' : 'Đã ổn? Chọn “Đã giải quyết” bên dưới.' })
       .setTimestamp();
 
     if (humanRequired && checklist.length) {
       embed.addFields({
-        name: '📝 GỬI THÊM CHO STAFF',
+        name: 'Thông tin cần bổ sung',
         value: checklist.slice(0, 5).map((item) => `• ${item}`).join('\n').slice(0, 1024),
-        inline: false,
-      });
-    } else if (!needsClarification) {
-      embed.addFields({
-        name: '⚡ THAO TÁC NHANH',
-        value: 'Đã ổn thì bấm **Đã giải quyết**. Cần người thật thì bấm **Cần Staff**.',
         inline: false,
       });
     }
     const source = articleSource(article);
-    if (source && !needsClarification) embed.addFields({ name: '📚 NGUỒN', value: source, inline: false });
+    if (source && !needsClarification) embed.addFields({ name: 'Tài liệu tham khảo', value: source, inline: false });
 
     const choices = Array.isArray(intent.clarificationChoices) ? intent.clarificationChoices : [];
     const payload = {
@@ -273,7 +287,10 @@ export async function answerTicketQuestion({ channel, user, ticket, content, con
       allowedMentions: { parse: [] },
     };
     const panel = await upsertAiPanel(channel, ticket, payload, config);
-    const escalatedAt = await maybeAutoEscalate(channel, ticket, config, cluster, triage).catch((error) => {
+    const escalatedAt = await maybeAutoEscalate(channel, ticket, config, cluster, triage, {
+      needsHuman: humanRequired,
+      reason: triage.escalationReason || triage.summary || (grounded?.needsHuman ? 'Bằng chứng không đủ hoặc cần xác thực người' : null),
+    }).catch((error) => {
       logger.warn(`Ticket AI escalation failed: ${error.message}`);
       return null;
     });
@@ -285,9 +302,9 @@ export async function answerTicketQuestion({ channel, user, ticket, content, con
       aiSummary: config.ticketAiAutoSummary === false ? undefined : (triage.summary || issueSummary(content, intent)),
       aiTriage: triage,
       aiTriageConfidence: Number(triage.confidence || 0),
-      aiEvidenceScore: Number(evidence.evidenceScore || 0),
+      aiEvidenceScore: Number(grounded?.evidence?.evidenceScore ?? evidence.evidenceScore ?? 0),
       aiNeedsHuman: humanRequired,
-      aiMissingInfo: Array.isArray(triage.missingInfo) ? triage.missingInfo : [],
+      aiMissingInfo: Array.isArray(triage.missingInfo) && triage.missingInfo.length ? triage.missingInfo : (grounded?.missingInfo || []),
       aiLastTriageAt: new Date().toISOString(),
       workflowStatus: humanRequired ? 'waiting_staff' : 'ai_assisting',
       ...(escalatedAt ? { lastEscalatedAt: escalatedAt } : {}),
@@ -307,10 +324,10 @@ export async function answerTicketQuestion({ channel, user, ticket, content, con
         clusterKey: cluster?.key || ticket.clusterKey || null,
         knowledgeArticleIds: knowledge.results?.map((item) => item.id) || [],
         groundedAiUsed: Boolean(grounded?.aiUsed),
-        evidenceScore: evidence.evidenceScore || 0,
-        evidenceSufficient: Boolean(evidence.sufficient),
-        evidenceReasons: evidence.reasons || [],
-        triage: { priority: triage.priority, tags: triage.tags, needsHuman: triage.needsHuman, confidence: triage.confidence },
+        evidenceScore: grounded?.evidence?.evidenceScore ?? evidence.evidenceScore ?? 0,
+        evidenceSufficient: Boolean(grounded?.sufficient ?? evidence.sufficient),
+        evidenceReasons: grounded?.evidence?.reasons || evidence.reasons || [],
+        triage: { priority: triage.priority, tags: triage.tags, needsHuman: humanRequired, confidence: triage.confidence },
         sensitive: safety.sensitive,
       },
     });
@@ -328,9 +345,13 @@ export async function answerTicketQuestion({ channel, user, ticket, content, con
     });
 
     const candidateThreshold = Number(config.smartLearnCandidateConfidence) || 0.70;
-    if (config.smartLearnEnabled && (
+    if (config.smartLearnEnabled && !isCasualOrBanterQuestion(content) && (
       !evidence.sufficient || needsClarification || Number(intent.confidence || 0) < candidateThreshold
     )) {
+      const canonicalQuestion = canonicalizeVietnameseQuestion(content) || content;
+      const validProposedAnswer = (evidence.sufficient && !needsClarification && !humanRequired && answer && grounded?.sufficient)
+        ? clean(answer, 3000)
+        : null;
       await queueSmartLearnCandidate({
         client: channel.client,
         guild: channel.guild,
@@ -339,9 +360,9 @@ export async function answerTicketQuestion({ channel, user, ticket, content, con
         payload: {
           clusterKey: cluster?.key || ticket.clusterKey || null,
           intentKey: intent.key,
-          question: content,
+          question: canonicalQuestion,
           proposedTitle: `${cluster?.name ? `${cluster.name} • ` : ''}${intent.label || 'Câu hỏi trong ticket'}`,
-          proposedAnswer: needsClarification ? null : clean(description, 3000),
+          proposedAnswer: validProposedAnswer,
           proposedKeywords: (intent.faqTerms || []).join(','),
           sourceType: 'TICKET_AI',
           candidateType: evidence.sufficient && article ? 'VERIFY_EXISTING' : 'NEW_ARTICLE',
@@ -378,6 +399,7 @@ export async function answerTicketQuestion({ channel, user, ticket, content, con
 }
 
 export async function handleTicketSmartMessage(message, ticket, config) {
+  if (isAdminAiOnly(config)) return false;
   const mentioned = message.mentions?.has(message.client.user) || false;
   const decision = ticketAiDecision({ message, ticket, config, botMentioned: mentioned });
   if (!decision.allow) return false;

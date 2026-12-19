@@ -7,6 +7,7 @@ import {
   completeMinecraftGrant,
   deferMinecraftGrant,
   getLeaderboard,
+  getOverview,
   getProfile,
   getSetupStatus,
   listGrants,
@@ -16,6 +17,7 @@ import {
 const router = createSafeRouter();
 
 // Bot reads these for Discord commands; dashboard users need the existing config.manage permission.
+router.get('/overview', botOrAuth, requirePermissionOrBot('config.manage'), getOverview);
 router.get('/leaderboard', botOrAuth, requirePermissionOrBot('config.manage'), getLeaderboard);
 router.get('/profiles/:userId', botOrAuth, requirePermissionOrBot('config.manage'), getProfile);
 router.get('/grants', botOrAuth, requirePermissionOrBot('config.manage'), listGrants);

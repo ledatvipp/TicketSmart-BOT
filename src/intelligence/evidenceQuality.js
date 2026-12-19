@@ -1,4 +1,5 @@
 import { clamp, normalizeText, tokenize } from './text.js';
+import { hasNegationMismatch, negatedConcepts } from '../smartlearn/smartLearnQualityGate.js';
 
 function finite(value, fallback = 0) {
   const number = Number(value);
@@ -41,6 +42,64 @@ function sourceTopic(article = {}) {
   return [article.category, article.title, article.summary].filter(Boolean).join(' ');
 }
 
+export function detectEvidenceConflict(articleA = {}, articleB = {}) {
+  if (!articleA || !articleB) return { hasConflict: false, conflictingConcepts: [] };
+  const textA = [articleA.title, articleA.summary, articleA.content].filter(Boolean).join(' ');
+  const textB = [articleB.title, articleB.summary, articleB.content].filter(Boolean).join(' ');
+
+  const mismatch = hasNegationMismatch(textA, textB);
+  if (mismatch) {
+    const conceptsA = negatedConcepts(textA);
+    const conceptsB = negatedConcepts(textB);
+    const conflicting = [...new Set([...conceptsA, ...conceptsB])];
+    return { hasConflict: true, conflictingConcepts: conflicting };
+  }
+
+  // Polarity check between overlapping articles
+  const normA = normalizeText(textA, { fuzzy: false });
+  const normB = normalizeText(textB, { fuzzy: false });
+  const positiveMarkers = ['duoc phep', 'cho phep', 'hop le', 'chap nhan'];
+  const negativeMarkers = ['cam', 'nghiem cam', 'khong duoc', 'khong cho phep', 'tu choi'];
+
+  const hasPosA = positiveMarkers.some((m) => normA.includes(m));
+  const hasNegA = negativeMarkers.some((m) => normA.includes(m));
+  const hasPosB = positiveMarkers.some((m) => normB.includes(m));
+  const hasNegB = negativeMarkers.some((m) => normB.includes(m));
+
+  const overlap = tokenOverlap(sourceTopic(articleA), sourceTopic(articleB));
+  if (overlap >= 0.35 && ((hasPosA && hasNegB) || (hasNegA && hasPosB))) {
+    return { hasConflict: true, conflictingConcepts: ['polarity_conflict'] };
+  }
+
+  return { hasConflict: false, conflictingConcepts: [] };
+}
+
+export function calculateFactualCoverage(query = '', sources = []) {
+  if (!query) return 1.0;
+  const sourceList = Array.isArray(sources) ? sources : [sources];
+  const combinedSourceText = sourceList
+    .map((s) => [s?.title, s?.summary, s?.keywords, s?.content].filter(Boolean).join(' '))
+    .join(' ');
+  const sourceTokens = new Set(tokenize(normalizeText(combinedSourceText, { fuzzy: false }), { fuzzy: false }));
+
+  const STOPWORDS_FACTUAL = new Set([
+    'toi', 'minh', 'ban', 'la', 'bi', 'va', 'co', 'cua', 'cho', 'voi', 'nay', 'do',
+    'khi', 'thi', 'mot', 'nhung', 'ma', 'sao', 'vay', 'roi', 'duoc', 'khong', 'the',
+    'giup', 'lam', 'nao', 'o', 'dau', 'nhu', 'the', 'nao', 'ai', 'ad', 'admin',
+  ]);
+
+  const queryTokens = tokenize(normalizeText(query, { fuzzy: false }), { fuzzy: false })
+    .filter((t) => !STOPWORDS_FACTUAL.has(t) && t.length > 2);
+
+  if (queryTokens.length === 0) return 1.0;
+
+  let matched = 0;
+  for (const token of queryTokens) {
+    if (sourceTokens.has(token)) matched += 1;
+  }
+  return matched / queryTokens.length;
+}
+
 export function evidenceScoreForArticle(article = {}, { freshnessDays = 180, now = Date.now() } = {}) {
   const retrieval = clamp(finite(article.score));
   const quality = articleFeedbackQuality(article);
@@ -63,6 +122,9 @@ export function evaluateKnowledgeEvidence(results = [], {
   minTopGap = 0.04,
   freshnessDays = 180,
   now = Date.now(),
+  query = '',
+  clusterKey = null,
+  minFactualCoverage = 0.30,
 } = {}) {
   const rows = (Array.isArray(results) ? results : [])
     .filter(Boolean)
@@ -77,6 +139,9 @@ export function evaluateKnowledgeEvidence(results = [], {
       topScore: 0,
       topGap: 0,
       ambiguousSources: false,
+      conflictingSources: false,
+      factualCoverage: 0,
+      clusterMismatch: false,
       reasons: ['no_sources'],
       articleIds: [],
     };
@@ -95,17 +160,48 @@ export function evaluateKnowledgeEvidence(results = [], {
     && second.article.category
     && normalizeText(top.article.category) !== normalizeText(second.article.category),
   );
-  // Chỉ coi là ambiguity nguy hiểm khi hai nguồn gần điểm nhau nhưng nói về topic khác nhau.
+  // Ambiguity khi hai nguồn gần điểm nhau nhưng khác danh mục hoặc topic rời rạc
   const ambiguousSources = closeSources && (differentCategories || topicOverlap < 0.28);
+
+  // Check evidence conflict between top 1 and top 2
+  let conflictingSources = false;
+  if (second && second.score >= Math.max(0.3, required * 0.7)) {
+    const conflictCheck = detectEvidenceConflict(top.article, second.article);
+    if (conflictCheck.hasConflict) {
+      conflictingSources = true;
+    }
+  }
+
+  // Check factual coverage against query
+  const factualCoverage = calculateFactualCoverage(query, [top.article, second?.article].filter(Boolean));
+  const queryTokensCount = tokenize(normalizeText(query, { fuzzy: false }), { fuzzy: false })
+    .filter((t) => t.length > 2).length;
+  const lowFactualCoverage = Boolean(query && queryTokensCount >= 2 && factualCoverage < minFactualCoverage);
+
+  // Check cluster mismatch
+  let clusterMismatch = false;
+  if (clusterKey) {
+    const normCluster = String(clusterKey).trim().toLowerCase();
+    const scopes = String(top.article.clusterKeys || top.article.clusterKey || '*').toLowerCase().split(',').map((s) => s.trim());
+    if (!scopes.includes('*') && !scopes.includes(normCluster)) {
+      clusterMismatch = true;
+    }
+  }
 
   let confidence = top.score;
   if (second) confidence = clamp(confidence + Math.min(0.05, topGap * 0.5));
   if (ambiguousSources) confidence = clamp(confidence - 0.12);
+  if (conflictingSources) confidence = clamp(confidence - 0.25);
+  if (lowFactualCoverage) confidence = clamp(confidence - 0.15);
+  if (clusterMismatch) confidence = clamp(confidence - 0.30);
   if (top.quality < 0.5) confidence = clamp(confidence - 0.08);
   if (top.freshness < 0.55) confidence = clamp(confidence - 0.05);
 
   const reasons = [];
   if (top.score < required) reasons.push('weak_top_source');
+  if (conflictingSources) reasons.push('conflicting_sources');
+  if (lowFactualCoverage) reasons.push('missing_factual_coverage');
+  if (clusterMismatch) reasons.push('cluster_mismatch');
   if (top.quality < 0.45) reasons.push('low_quality_source');
   if (top.freshness < 0.5) reasons.push('stale_source');
   if (top.reviewOverdue) reasons.push('review_overdue');
@@ -116,11 +212,14 @@ export function evaluateKnowledgeEvidence(results = [], {
     && confidence >= required
     && top.quality >= 0.4
     && !top.reviewOverdue
-    && !ambiguousSources;
+    && !ambiguousSources
+    && !conflictingSources
+    && !lowFactualCoverage
+    && !clusterMismatch;
 
   return {
     sufficient,
-    confidence,
+    confidence: Number(confidence.toFixed(4)),
     evidenceScore: top.score,
     topScore: top.score,
     topGap,
@@ -128,6 +227,9 @@ export function evaluateKnowledgeEvidence(results = [], {
     topQuality: top.quality,
     topFreshness: top.freshness,
     ambiguousSources,
+    conflictingSources,
+    factualCoverage: Number(factualCoverage.toFixed(4)),
+    clusterMismatch,
     reasons,
     articleIds: rows.slice(0, 4).map((row) => row.article.id).filter(Boolean),
     sourceScores: rows.slice(0, 4).map((row) => ({

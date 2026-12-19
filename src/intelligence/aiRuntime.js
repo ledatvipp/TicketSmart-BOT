@@ -45,13 +45,49 @@ export class CircuitOpenError extends Error {
   }
 }
 
-export async function resilientJsonRequest(url, request = {}, {
+const requestWaiters = [];
+let activeRequests = 0;
+const MAX_REQUESTS = 2;
+const MAX_WAITERS = 32;
+async function acquireRequestSlot() {
+  if (activeRequests < MAX_REQUESTS) { activeRequests += 1; return; }
+  if (requestWaiters.length >= MAX_WAITERS) {
+    const error = new Error('AI đang bận, vui lòng thử lại sau');
+    error.code = 'AI_QUEUE_FULL';
+    throw error;
+  }
+  await new Promise((resolve, reject) => {
+    const waiter = { resolve, timer: null };
+    waiter.timer = setTimeout(() => {
+      const index = requestWaiters.indexOf(waiter);
+      if (index !== -1) requestWaiters.splice(index, 1);
+      const error = new Error('AI chờ quá lâu, vui lòng thử lại sau');
+      error.code = 'AI_QUEUE_TIMEOUT';
+      reject(error);
+    }, 30000);
+    requestWaiters.push(waiter);
+  });
+}
+function releaseRequestSlot() {
+  const waiter = requestWaiters.shift();
+  if (waiter) { clearTimeout(waiter.timer); waiter.resolve(); }
+  else activeRequests -= 1;
+}
+export async function resilientJsonRequest(url, request = {}, options = {}) {
+  await acquireRequestSlot();
+  try { return await performJsonRequest(url, request, options); }
+  finally { releaseRequestSlot(); }
+}
+
+async function performJsonRequest(url, request = {}, {
   service = 'ai-provider',
   timeoutMs = 9000,
   retries = 2,
   circuitFailures = 4,
   circuitSeconds = 45,
 } = {}) {
+  retries = Math.max(0, Math.min(2, Number.isFinite(Number(retries)) ? Math.floor(Number(retries)) : 2));
+  timeoutMs = Math.max(100, Math.min(120000, Number(timeoutMs) || 30000));
   const state = stateFor(service);
   const now = Date.now();
   if (state.circuitOpenUntil > now) throw new CircuitOpenError(service, state.circuitOpenUntil);
@@ -60,8 +96,10 @@ export async function resilientJsonRequest(url, request = {}, {
   state.lastRequestAt = new Date().toISOString();
   const startedAt = Date.now();
   let lastError;
+  let attempts = 0;
 
   for (let attempt = 0; attempt <= retries; attempt += 1) {
+    attempts = attempt + 1;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     const clientRequestId = crypto.randomUUID();
@@ -78,9 +116,14 @@ export async function resilientJsonRequest(url, request = {}, {
       let payload = null;
       try { payload = raw ? JSON.parse(raw) : {}; } catch { payload = { raw }; }
 
+      if (response.ok && payload?.raw !== undefined) {
+        const error = new Error(`${service}: phản hồi JSON không hợp lệ`);
+        error.status = 502;
+        error.code = 'INVALID_RESPONSE';
+        throw error;
+      }
       if (!response.ok) {
-        const detail = String(payload?.error?.message || payload?.raw || raw || response.statusText).slice(0, 500);
-        const error = new Error(`${service} ${response.status}: ${detail}`);
+        const error = new Error(`${service}: provider HTTP ${response.status}`);
         error.status = response.status;
         error.requestId = response.headers.get('x-request-id') || clientRequestId;
         if (attempt < retries && retryableStatus(response.status)) {
@@ -107,7 +150,7 @@ export async function resilientJsonRequest(url, request = {}, {
       };
     } catch (error) {
       lastError = error;
-      const retryableNetwork = error?.name === 'AbortError' || !Number.isFinite(error?.status);
+      const retryableNetwork = error?.name === 'AbortError' || error instanceof TypeError || ['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'EAI_AGAIN'].includes(error?.cause?.code || error?.code);
       if (attempt < retries && retryableNetwork) {
         state.retries += 1;
         await sleep(Math.min(2500, 300 * (2 ** attempt) + Math.floor(Math.random() * 180)));
@@ -121,18 +164,24 @@ export async function resilientJsonRequest(url, request = {}, {
 
   state.failures += 1;
   state.consecutiveFailures += 1;
-  state.lastError = String(lastError?.message || lastError || 'Unknown request error').slice(0, 500);
+  state.lastError = lastError?.status ? `${service}: provider HTTP ${lastError.status}` : `${service}: request thất bại hoặc hết thời gian`;
   state.totalLatencyMs += Date.now() - startedAt;
   if (state.consecutiveFailures >= circuitFailures) {
     state.circuitOpenUntil = Date.now() + Math.max(10, circuitSeconds) * 1000;
   }
-  throw lastError || new Error(`${service} request thất bại`);
+  if (lastError) lastError.attempts = attempts;
+  if (lastError?.status || lastError?.code === 'CIRCUIT_OPEN') throw lastError;
+  const safeError = new Error(`${service}: request thất bại hoặc hết thời gian`);
+  safeError.attempts = lastError?.attempts || retries + 1;
+  safeError.code = lastError?.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR';
+  throw safeError;
 }
 
 
 function shouldTryModelFallback(error) {
+  if (error?.code === 'INVALID_RESPONSE') return false;
   const status = Number(error?.status);
-  if (!Number.isFinite(status)) return true;
+  if (!Number.isFinite(status)) return ['TIMEOUT', 'NETWORK_ERROR', 'CIRCUIT_OPEN'].includes(error?.code);
   return [408, 409, 425, 429].includes(status) || status >= 500;
 }
 
@@ -147,13 +196,15 @@ export async function resilientJsonRequestWithModelFallback(url, request = {}, {
   fallbackModel = '',
   ...options
 } = {}) {
+  const retryBudget = Math.max(0, Math.min(2, Number.isFinite(Number(options.retries)) ? Math.floor(Number(options.retries)) : 2));
+  const reserveFallback = Boolean(fallbackModel) && retryBudget > 0;
   let requestedModel = '';
   try {
     if (typeof request.body === 'string') requestedModel = String(JSON.parse(request.body)?.model || '').trim();
   } catch { /* invalid JSON will be handled by the request itself */ }
 
   try {
-    const result = await resilientJsonRequest(url, request, options);
+    const result = await resilientJsonRequest(url, request, { ...options, retries: reserveFallback ? retryBudget - 1 : retryBudget });
     return {
       ...result,
       requestedModel,
@@ -162,16 +213,19 @@ export async function resilientJsonRequestWithModelFallback(url, request = {}, {
     };
   } catch (primaryError) {
     const fallback = String(fallbackModel || '').trim();
-    if (!fallback || fallback === requestedModel || !shouldTryModelFallback(primaryError)) throw primaryError;
+    const remainingAttempts = retryBudget + 1 - (primaryError.attempts || 1);
+    if (!fallback || fallback === requestedModel || remainingAttempts <= 0 || !shouldTryModelFallback(primaryError)) throw primaryError;
 
     const fallbackRequest = replaceRequestModel(request, fallback);
     try {
       const result = await resilientJsonRequest(url, fallbackRequest, {
         ...options,
+        retries: remainingAttempts - 1,
         service: `${options.service || 'ai-provider'}-fallback`,
       });
       return {
         ...result,
+        attempts: (primaryError.attempts || 1) + result.attempts,
         requestedModel,
         modelUsed: String(result.payload?.model || fallback).trim(),
         fallbackUsed: true,
@@ -221,3 +275,32 @@ export function getAiRuntimeSnapshot() {
       : 0,
   }));
 }
+
+const tokenUsage = new Map();
+export function recordAiUsage(provider, model, usage = {}) {
+  const key = `${provider}:${model}`;
+  if (!tokenUsage.has(key)) tokenUsage.set(key, { provider, model, requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, reasoningTokens: 0 });
+  const row = tokenUsage.get(key);
+  row.requests += 1;
+  const input = Math.max(0, Number(usage.input_tokens ?? usage.prompt_tokens ?? 0) || 0);
+  const output = Math.max(0, Number(usage.output_tokens ?? usage.completion_tokens ?? 0) || 0);
+  row.inputTokens += input;
+  row.outputTokens += output;
+  row.totalTokens += Math.max(0, Number(usage.total_tokens ?? input + output) || 0);
+  row.reasoningTokens += Math.max(0, Number(usage.output_tokens_details?.reasoning_tokens ?? usage.completion_tokens_details?.reasoning_tokens ?? 0) || 0);
+  // Model IDs can be changed through dashboard; keep process memory bounded.
+  while (tokenUsage.size > 100) tokenUsage.delete(tokenUsage.keys().next().value);
+}
+export function getAiUsageSnapshot() { return [...tokenUsage.values()].map((row) => ({ ...row })); }
+
+export function recordAiOutputFailure(service, error) {
+  const state = stateFor(service);
+  state.successes = Math.max(0, state.successes - 1);
+  state.failures += 1;
+  state.consecutiveOutputFailures = (state.consecutiveOutputFailures || 0) + 1;
+  state.consecutiveFailures = Math.max(state.consecutiveFailures, state.consecutiveOutputFailures);
+  state.lastError = `${service}: ${error?.code || 'INVALID_OUTPUT'}`;
+  if (state.consecutiveFailures >= 4) state.circuitOpenUntil = Date.now() + 45000;
+}
+
+export function recordAiOutputSuccess(service) { stateFor(service).consecutiveOutputFailures = 0; }

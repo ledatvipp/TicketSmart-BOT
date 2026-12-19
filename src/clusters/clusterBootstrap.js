@@ -10,6 +10,7 @@ function createData(cluster) {
     name: cluster.name,
     emoji: cluster.emoji,
     color: cluster.color,
+    discordCategoryId: cluster.discordCategoryId || null,
     aliases: aliasesValue(cluster),
     description: cluster.description,
     supportChannelIds: '',
@@ -25,8 +26,9 @@ function optionSupportsCluster(option, key) {
 }
 
 export async function ensureDefaultClusters(prisma) {
-  const rows = await prisma.cluster.findMany({ select: { key: true, defaultOptionId: true } });
+  const rows = await prisma.cluster.findMany({ select: { key: true, defaultOptionId: true, discordCategoryId: true } });
   const existing = new Set(rows.map((item) => item.key));
+  const defaultByKey = new Map(DEFAULT_CLUSTERS.map((item) => [item.key, item]));
   const defaultOptions = await prisma.option.findMany({
     where: { isActive: true, name: 'Hỗ Trợ Chung' },
     orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
@@ -39,9 +41,19 @@ export async function ensureDefaultClusters(prisma) {
     await prisma.cluster.create({ data: { ...createData(cluster), defaultOptionId: defaultOptionFor(cluster.key)?.id || null } });
     created += 1;
   }
-  for (const cluster of rows.filter((item) => !item.defaultOptionId)) {
-    const option = defaultOptionFor(cluster.key);
-    if (option) await prisma.cluster.update({ where: { key: cluster.key }, data: { defaultOptionId: option.id } });
+  for (const cluster of rows) {
+    const patch = {};
+    if (!cluster.defaultOptionId) {
+      const option = defaultOptionFor(cluster.key);
+      if (option) patch.defaultOptionId = option.id;
+    }
+    const fallbackCatId = defaultByKey.get(cluster.key)?.discordCategoryId;
+    if (!cluster.discordCategoryId && fallbackCatId) {
+      patch.discordCategoryId = fallbackCatId;
+    }
+    if (Object.keys(patch).length > 0) {
+      await prisma.cluster.update({ where: { key: cluster.key }, data: patch });
+    }
   }
   return { total: DEFAULT_CLUSTERS.length, created };
 }

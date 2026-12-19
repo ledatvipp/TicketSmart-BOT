@@ -1,0 +1,160 @@
+{
+  "observedAt": "2026-10-10T23:31:58.533Z",
+  "guildId": "1390328557040828569",
+  "targetRoleId": "1543196526946291783",
+  "categories": [
+    {
+      "id": "1390328557695143950",
+      "name": "🍥 ⭑ TRÒ CHUYỆN"
+    },
+    {
+      "id": "1391381175708418180",
+      "name": "🎪 ⭑ Live Chat"
+    },
+    {
+      "id": "1390342102163918960",
+      "name": "🎸 ⭑ Voicee"
+    }
+  ],
+  "affected": [
+    {
+      "id": "1390328557695143950",
+      "name": "🍥 ⭑ TRÒ CHUYỆN",
+      "type": 4,
+      "parentId": null,
+      "privateStaffRoom": false,
+      "changedOverwrites": 16,
+      "verifiedRoleCanView": true
+    },
+    {
+      "id": "1390328557921898576",
+      "name": "┃📷┃ᴀ̉ɴʜ",
+      "type": 0,
+      "parentId": "1390328557695143950",
+      "privateStaffRoom": false,
+      "changedOverwrites": 16,
+      "verifiedRoleCanView": true
+    },
+    {
+      "id": "1390342102163918960",
+      "name": "🎸 ⭑ Voicee",
+      "type": 4,
+      "parentId": null,
+      "privateStaffRoom": false,
+      "changedOverwrites": 4,
+      "verifiedRoleCanView": true
+    },
+    {
+      "id": "1390342104013607034",
+      "name": "➕ Tạo Voice",
+      "type": 2,
+      "parentId": "1390342102163918960",
+      "privateStaffRoom": false,
+      "changedOverwrites": 4,
+      "verifiedRoleCanView": true
+    },
+    {
+      "id": "1390342105720684614",
+      "name": "✨・setting-voice",
+      "type": 0,
+      "parentId": "1390342102163918960",
+      "privateStaffRoom": false,
+      "changedOverwrites": 4,
+      "verifiedRoleCanView": true
+    },
+    {
+      "id": "1391381175708418180",
+      "name": "🎪 ⭑ Live Chat",
+      "type": 4,
+      "parentId": null,
+      "privateStaffRoom": false,
+      "changedOverwrites": 10,
+      "verifiedRoleCanView": true
+    },
+    {
+      "id": "1392749994888659075",
+      "name": "DEV",
+      "type": 2,
+      "parentId": "1390342102163918960",
+      "privateStaffRoom": true,
+      "changedOverwrites": 2,
+      "verifiedRoleCanView": false
+    },
+    {
+      "id": "1412018905399951431",
+      "name": "cʜᴀᴛ﹒sᴍᴘ",
+      "type": 0,
+      "parentId": "1391381175708418180",
+      "privateStaffRoom": false,
+      "changedOverwrites": 10,
+      "verifiedRoleCanView": true
+    },
+    {
+      "id": "1480113802761732187",
+      "name": "cʜᴀᴛ﹒ᴛᴜᴛɪᴇ̂ɴ",
+      "type": 0,
+      "parentId": "1391381175708418180",
+      "privateStaffRoom": false,
+      "changedOverwrites": 10,
+      "verifiedRoleCanView": true
+    },
+    {
+      "id": "1493617706010935457",
+      "name": "cʜᴀᴛ﹒skyblock",
+      "type": 0,
+      "parentId": "1391381175708418180",
+      "privateStaffRoom": false,
+      "changedOverwrites": 10,
+      "verifiedRoleCanView": true
+    },
+    {
+      "id": "1500489563477639208",
+      "name": "cʜᴀᴛ﹒boxpvp",
+      "type": 0,
+      "parentId": "1391381175708418180",
+      "privateStaffRoom": false,
+      "changedOverwrites": 10,
+      "verifiedRoleCanView": true
+    },
+    {
+      "id": "1502994644450152551",
+      "name": "cʜᴀᴛ﹒sᴜʀᴠɪᴠᴀʟ",
+      "type": 0,
+      "parentId": "1391381175708418180",
+      "privateStaffRoom": false,
+      "changedOverwrites": 10,
+      "verifiedRoleCanView": true
+    },
+    {
+      "id": "1504856624479731763",
+      "name": "┃☄️┃ɴốɪ﹒ᴛừ",
+      "type": 0,
+      "parentId": "1390328557695143950",
+      "privateStaffRoom": false,
+      "changedOverwrites": 16,
+      "verifiedRoleCanView": true
+    },
+    {
+      "id": "1509925929722445864",
+      "name": "┃💭┃ᴄʜᴀᴛ",
+      "type": 0,
+      "parentId": "1390328557695143950",
+      "privateStaffRoom": false,
+      "changedOverwrites": 6,
+      "verifiedRoleCanView": true
+    }
+  ],
+  "onlyViewChannelChanged": true,
+  "privateRoomNotBroadened": true,
+  "applied": true,
+  "memberCount": 3159,
+  "nonAdminUnverifiedHumans": 3130,
+  "ownerAdministratorHumanBypass": 4,
+  "verifiedHumans": 1,
+  "permissionChecks": 43876,
+  "unverifiedLeaks": 0,
+  "unrelatedChannelOverwritesUnchanged": true,
+  "roleDefinitionsUnchanged": true,
+  "snapshotPath": "logs/upgrade/261011-guild-verification-gate/before.private.json",
+  "journalPath": "logs/upgrade/261011-guild-verification-gate/apply.private.jsonl"
+}

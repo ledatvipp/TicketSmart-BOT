@@ -1,6 +1,7 @@
 import { prisma } from '../../lib/db.js';
 import { emit } from '../../lib/realtime.js';
 import { logAudit } from '../../lib/audit.js';
+import { currentCandidateReadAccess, candidateReadChecker, requiresPublicConfirmation } from '../../smartlearn/review-access.js';
 import {
   createOrMergeCandidate,
   reviewCandidate,
@@ -25,13 +26,20 @@ function serializeCandidate(row) {
     reviews: (candidate.reviews || []).map((review) => ({ ...review })),
   };
 }
+async function accessibleCandidateWhere(where, userId) {
+  const sources = await prisma.knowledgeCandidate.findMany({ where, select: { id: true, guildId: true, clusterKey: true, sourceChannelId: true, sourceExamples: true } });
+  const canRead = candidateReadChecker(prisma, userId);
+  const accessibleIds = [];
+  for (const candidate of sources) if ((await canRead(candidate)).allowed) accessibleIds.push(candidate.id);
+  return { AND: [where, { id: { in: accessibleIds } }] };
+}
 
 export async function createCandidateForBot(req, res) {
   try {
     const result = await createOrMergeCandidate(prisma, req.body || {});
     if (result.skipped) return res.status(202).json({ success: true, data: result });
     if (result.created) {
-      emit('smartlearn:candidate', result.candidate);
+      if (!requiresPublicConfirmation(result.candidate)) emit('smartlearn:candidate', result.candidate);
       await logAudit({
         action: 'smartlearn.candidate.create',
         actorId: req.body.sourceUserId || 'bot',
@@ -41,7 +49,7 @@ export async function createCandidateForBot(req, res) {
         metadata: { candidateId: result.candidate.id, clusterKey: result.candidate.clusterKey, intentKey: result.candidate.intentKey },
       });
     } else if (result.merged) {
-      emit('smartlearn:candidate', result.candidate);
+      if (!requiresPublicConfirmation(result.candidate)) emit('smartlearn:candidate', result.candidate);
     }
     return res.status(result.created ? 201 : 200).json({ success: true, data: result });
   } catch (error) {
@@ -75,7 +83,7 @@ async function runReview(req, res, actor) {
       reviewerName: actor.username,
       isAdmin: actor.isAdmin,
     });
-    emit('smartlearn:reviewed', result);
+    if (!requiresPublicConfirmation(result.candidate)) emit('smartlearn:reviewed', result);
     await logAudit({
       action: `smartlearn.review.${String(req.body.action || '').toLowerCase()}`,
       actorId: actor.discordId,
@@ -146,17 +154,23 @@ export async function listCandidates(req, res) {
           : sort === 'conflict'
             ? [{ conflictScore: 'desc' }, { learningScore: 'desc' }, { updatedAt: 'desc' }]
             : [{ priorityScore: 'desc' }, { occurrenceCount: 'desc' }, { updatedAt: 'desc' }];
+    const accessibleWhere = await accessibleCandidateWhere(where, req.user.discordId);
     const [total, items] = await Promise.all([
-      prisma.knowledgeCandidate.count({ where }),
+      prisma.knowledgeCandidate.count({ where: accessibleWhere }),
       prisma.knowledgeCandidate.findMany({
-        where,
+        where: accessibleWhere,
         include: { reviews: true, approvedArticle: true, targetArticle: true },
         orderBy,
         take,
         skip: (currentPage - 1) * take,
       }),
     ]);
-    res.json({ success: true, data: { total, page: currentPage, limit: take, items: items.map(serializeCandidate) } });
+    const accessible = [];
+    const canRead = candidateReadChecker(prisma, req.user.discordId);
+    for (const item of items) {
+      if ((await canRead(item)).allowed) accessible.push(item);
+    }
+    res.json({ success: true, data: { total, page: currentPage, limit: take, items: accessible.map(serializeCandidate) } });
   } catch (error) {
     console.error('[SMARTLEARN LIST]', error);
     res.status(500).json({ success: false, message: 'Không tải được SmartLearn queue' });
@@ -168,31 +182,37 @@ export async function getCandidate(req, res) {
     where: { id: req.params.id }, include: { reviews: { orderBy: { updatedAt: 'desc' } }, approvedArticle: true, targetArticle: true },
   }).catch(() => null);
   if (!candidate) return res.status(404).json({ success: false, message: 'Candidate không tồn tại' });
+  if (!(await currentCandidateReadAccess(prisma, candidate, req.user.discordId).catch(() => ({ allowed: false }))).allowed) return res.status(403).json({ success: false, message: 'Bạn cần quyền xem SmartLearn và quyền đọc tất cả kênh nguồn của candidate' });
   return res.json({ success: true, data: serializeCandidate(candidate) });
 }
 
-export async function smartLearnOverview(_req, res) {
+export async function smartLearnOverview(req, res) {
   try {
+    const candidates = await prisma.knowledgeCandidate.findMany({ select: { id: true, guildId: true, clusterKey: true, sourceType: true, sourceTicketId: true, sourceChannelId: true, sourceExamples: true } });
+    const canRead = candidateReadChecker(prisma, req.user.discordId);
+    const hiddenIds = [];
+    for (const candidate of candidates) if (!(await canRead(candidate)).allowed) hiddenIds.push(candidate.id);
+    const scope = hiddenIds.length ? { id: { notIn: hiddenIds } } : {};
     const now = new Date();
     const since = new Date(Date.now() - 30 * 24 * 60 * 60_000);
     const [pending, approved, rejected, conflicted, occurrences, quality, highConflict, strongCandidates, recent, activeArticles, reviewRequired, expired, lowQuality, byTypeRows] = await Promise.all([
-      prisma.knowledgeCandidate.count({ where: { status: { in: ['PENDING', 'NEEDS_ADMIN', 'PUBLISHING'] } } }),
-      prisma.knowledgeCandidate.count({ where: { status: 'APPROVED' } }),
-      prisma.knowledgeCandidate.count({ where: { status: 'REJECTED' } }),
-      prisma.knowledgeCandidate.count({ where: { status: 'CONFLICTED' } }),
-      prisma.knowledgeCandidate.aggregate({ _sum: { occurrenceCount: true } }),
-      prisma.knowledgeCandidate.aggregate({ _avg: { learningScore: true, evidenceScore: true, conflictScore: true } }),
-      prisma.knowledgeCandidate.count({ where: { status: { in: ['PENDING', 'NEEDS_ADMIN', 'CONFLICTED'] }, conflictScore: { gte: 0.70 } } }),
-      prisma.knowledgeCandidate.count({ where: { status: { in: ['PENDING', 'NEEDS_ADMIN'] }, learningScore: { gte: 0.70 }, conflictScore: { lt: 0.70 } } }),
+      prisma.knowledgeCandidate.count({ where: { ...scope, status: { in: ['PENDING', 'NEEDS_ADMIN', 'PUBLISHING'] } } }),
+      prisma.knowledgeCandidate.count({ where: { ...scope, status: 'APPROVED' } }),
+      prisma.knowledgeCandidate.count({ where: { ...scope, status: 'REJECTED' } }),
+      prisma.knowledgeCandidate.count({ where: { ...scope, status: 'CONFLICTED' } }),
+      prisma.knowledgeCandidate.aggregate({ where: scope, _sum: { occurrenceCount: true } }),
+      prisma.knowledgeCandidate.aggregate({ where: scope, _avg: { learningScore: true, evidenceScore: true, conflictScore: true } }),
+      prisma.knowledgeCandidate.count({ where: { ...scope, status: { in: ['PENDING', 'NEEDS_ADMIN', 'CONFLICTED'] }, conflictScore: { gte: 0.70 } } }),
+      prisma.knowledgeCandidate.count({ where: { ...scope, status: { in: ['PENDING', 'NEEDS_ADMIN'] }, learningScore: { gte: 0.70 }, conflictScore: { lt: 0.70 } } }),
       prisma.knowledgeCandidate.findMany({
-        where: { createdAt: { gte: since } },
+        where: { ...scope, createdAt: { gte: since } },
         select: { status: true, clusterKey: true, candidateType: true, occurrenceCount: true, createdAt: true },
       }),
       prisma.knowledgeArticle.count({ where: { enabled: true, status: 'PUBLISHED', OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] } }),
       prisma.knowledgeArticle.count({ where: { OR: [{ status: 'REVIEW_REQUIRED' }, { reviewDueAt: { lte: now } }] } }),
       prisma.knowledgeArticle.count({ where: { OR: [{ status: 'EXPIRED' }, { expiresAt: { lte: now } }] } }),
       prisma.knowledgeArticle.count({ where: { qualityScore: { lt: 0.65 }, status: { not: 'ARCHIVED' } } }),
-      prisma.knowledgeCandidate.groupBy({ by: ['candidateType'], _count: { _all: true }, where: { createdAt: { gte: since } } }),
+      prisma.knowledgeCandidate.groupBy({ by: ['candidateType'], _count: { _all: true }, where: { ...scope, createdAt: { gte: since } } }),
     ]);
     const byCluster = {};
     for (const row of recent) {

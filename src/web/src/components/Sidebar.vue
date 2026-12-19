@@ -1,59 +1,76 @@
 <script setup>
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { useAuth } from '../stores/auth';
-import { socketState } from '../socket';
+import { useNotifications } from '../stores/notifications';
 
 defineProps({
   open: { type: Boolean, default: false },
-  collapsed: { type: Boolean, default: false },
-  mobile: { type: Boolean, default: false },
 });
-const emit = defineEmits(['close', 'toggle-collapse']);
+const emit = defineEmits(['close']);
+
 const auth = useAuth();
+const notifications = useNotifications();
+const search = ref('');
 
-const canOpen = (item) => {
-  if (item.admin) return auth.isAdmin;
-  return !item.permission || auth.hasPermission(item.permission);
-};
+// Tab switcher: All vs Mine (filter quick view)
+const tab = ref('all');
 
+// Sections của sidebar — section.label sẽ render thành header
 const sections = computed(() => {
-  const operations = [
-    { to: '/dashboard', label: 'Tổng quan', icon: 'space_dashboard', permission: 'analytics.view' },
-    { to: '/tickets', label: 'Tickets', icon: 'confirmation_number', permission: 'ticket.view' },
-    { to: '/analytics', label: 'Phân tích', icon: 'query_stats', permission: 'analytics.view' },
+  const main = [
+    { to: '/dashboard', label: 'Dashboard',  icon: 'dashboard' },
+    { to: '/tickets',   label: 'Tickets',    icon: 'confirmation_number' },
+    { to: '/analytics', label: 'Analytics',  icon: 'analytics' },
+    { to: '/notifications', label: 'Hộp thông báo', icon: 'notifications', badge: notifications.unread },
   ];
-  const intelligence = [
-    { to: '/intelligence', label: 'AI & Actions', icon: 'neurology', permission: 'intelligence.view' },
-    { to: '/knowledge', label: 'Knowledge Base', icon: 'auto_stories', permission: 'knowledge.view' },
-    { to: '/smartlearn', label: 'SmartLearn', icon: 'school', permission: 'smartlearn.view' },
-    { to: '/levels', label: 'Level Chat', icon: 'workspace_premium', admin: true },
-    { to: '/canned', label: 'Mẫu trả lời', icon: 'quickreply', permission: 'canned.view' },
-    { to: '/faqs', label: 'FAQ cũ', icon: 'help_center', permission: 'faq.view' },
+  const manage = [
+    { to: '/options',   label: 'Options',    icon: 'view_module' },
+    { to: '/faqs',      label: 'FAQ',        icon: 'help_outline' },
+    { to: '/canned',    label: 'Canned Responses', icon: 'chat' },
+    { to: '/meetings',  label: 'Cuộc họp',   icon: 'groups' },
+    { to: '/changelogs', label: 'Nhật ký cập nhật', icon: 'new_releases' },
+    { to: '/community', label: 'Giveaway & Cộng đồng', icon: 'celebration' },
   ];
-  const system = [
-    { to: '/clusters', label: 'Cụm máy chủ', icon: 'hub', admin: true },
-    { to: '/options', label: 'Loại ticket', icon: 'view_quilt', permission: 'ticket.view' },
-    { to: '/audit', label: 'Nhật ký', icon: 'history', permission: 'audit.view' },
-    { to: '/staff', label: 'Đội ngũ', icon: 'group', admin: true },
+  if (auth.can('config.manage')) manage.push({ to: '/levels', label: 'Level Chat', icon: 'military_tech' });
+  if (auth.can('config.manage')) manage.push({ to: '/server-ip', label: 'Server IP', icon: 'dns' });
+  if (auth.can('knowledge.view') || auth.can('smartlearn.view')) manage.push({ to: '/knowledge', label: 'Knowledge & học AI', icon: 'school' });
+  if (auth.can('moderation.view')) manage.push({ to: '/moderation', label: 'Kiểm duyệt', icon: 'shield' });
+  if (auth.can('config.manage')) manage.push({ to: '/ai', label: 'AI & MiniMax', icon: 'smart_toy' });
+  if (auth.isAdmin) {
+    manage.push({ to: '/staff', label: 'Staff', icon: 'badge' });
+  }
+  const audit = [
+    { to: '/audit',     label: 'Audit Log',  icon: 'history' },
   ];
-  const admin = [
-    { to: '/announcements', label: 'Thông báo', icon: 'campaign', admin: true },
-    { to: '/banner-generator', label: 'Studio ảnh', icon: 'imagesmode', admin: true },
-    { to: '/autotag', label: 'Auto tags', icon: 'new_label', admin: true },
-    { to: '/webhooks', label: 'Webhooks', icon: 'webhook', admin: true },
-    { to: '/config', label: 'Cấu hình', icon: 'tune', admin: true },
-  ];
+  const admin = auth.isAdmin ? [
+    { to: '/announcements', label: 'Thông báo', icon: 'campaign' },
+    { to: '/banner-generator', label: 'Tạo ảnh ticket', icon: 'image' },
+    { to: '/system', label: 'Trạng thái hệ thống', icon: 'monitor_heart' },
+    { to: '/security', label: 'Trung tâm bảo mật', icon: 'admin_panel_settings' },
+    { to: '/backups', label: 'Sao lưu & Khôi phục', icon: 'backup' },
+    { to: '/config',   label: 'Cấu hình',       icon: 'settings' },
+  ] : [];
 
-  return [
-    { label: 'Vận hành', items: operations.filter(canOpen) },
-    { label: 'Trí tuệ', items: intelligence.filter(canOpen) },
-    { label: 'Hệ thống', items: system.filter(canOpen) },
-    { label: 'Quản trị', items: admin.filter(canOpen) },
-  ].filter((group) => group.items.length > 0);
+  const groups = [
+    { label: 'Tổng quan',   items: main },
+    { label: 'Quản lý',     items: manage },
+    { label: 'Báo cáo',     items: audit },
+  ];
+  if (admin.length) groups.push({ label: 'Quản trị', items: admin });
+  return groups;
+});
+
+// Filter các item theo search
+const filteredSections = computed(() => {
+  if (!search.value.trim()) return sections.value;
+  const q = search.value.toLowerCase();
+  return sections.value
+    .map((g) => ({ ...g, items: g.items.filter((i) => i.label.toLowerCase().includes(q)) }))
+    .filter((g) => g.items.length > 0);
 });
 
 function logout() {
-  if (confirm('Đăng xuất khỏi dashboard?')) auth.logout();
+  if (confirm('Đăng xuất?')) auth.logout();
 }
 
 const userInitial = computed(() => (auth.user?.username || '?')[0].toUpperCase());
@@ -61,55 +78,63 @@ const userInitial = computed(() => (auth.user?.username || '?')[0].toUpperCase()
 
 <template>
   <div class="sidebar-backdrop" :class="{ show: open }" @click="emit('close')"></div>
-  <aside id="primary-sidebar" class="sidebar sidebar-v7" :class="{ open, collapsed: collapsed && !mobile }" :inert="mobile && !open" aria-label="Menu quản trị">
-    <div class="sidebar-v7-brand">
-      <div class="brand-orb"><span>IS</span></div>
-      <div class="brand-copy">
-        <strong>IS7MC Control</strong>
-        <small>Support Intelligence</small>
+  <aside class="sidebar" :class="{ open }">
+    <div class="sidebar-top">
+      <div class="sidebar-brand-card">
+        <span class="material-symbols-outlined">support_agent</span>
+        <div>
+          <strong>Support Desk</strong>
+          <small>Command Center · v7.3</small>
+        </div>
       </div>
-      <button class="sidebar-collapse-btn" :title="mobile ? 'Đóng menu' : 'Thu gọn sidebar'" :aria-label="mobile ? 'Đóng menu' : 'Thu gọn sidebar'" @click="mobile ? emit('close') : emit('toggle-collapse')">
-        <span class="material-symbols-outlined">dock_to_right</span>
-      </button>
+
+      <div class="sb-search">
+        <span class="material-symbols-outlined" aria-hidden="true">filter_list</span>
+        <input
+          v-model="search"
+          type="search"
+          placeholder="Lọc nhanh menu…"
+          aria-label="Lọc danh mục điều hướng"
+        />
+      </div>
     </div>
 
-    <div class="sidebar-workspace">
-      <span class="workspace-dot"></span>
-      <div>
-        <strong>IS7MC Network</strong>
-        <small>{{ socketState.connected ? 'Hệ thống đang trực tuyến' : 'Mất kết nối realtime' }}</small>
+    <!-- Sectioned nav list -->
+    <div class="sidebar-list">
+      <div v-for="grp in filteredSections" :key="grp.label" style="margin-bottom: 14px;">
+        <h3 class="sb-section-header">{{ grp.label }}</h3>
+        <div style="display: flex; flex-direction: column; gap: 2px;">
+          <RouterLink
+            v-for="l in grp.items"
+            :key="l.to"
+            :to="l.to"
+            class="nav-link"
+            active-class="active"
+            @click="emit('close')"
+          >
+            <span class="material-symbols-outlined">{{ l.icon }}</span>
+            <span class="flex-1">{{ l.label }}</span>
+            <span v-if="l.badge" class="nav-badge">{{ l.badge > 99 ? '99+' : l.badge }}</span>
+          </RouterLink>
+        </div>
       </div>
-      <span :class="['live-pill', { offline: !socketState.connected }]">{{ socketState.connected ? 'LIVE' : 'OFF' }}</span>
     </div>
 
-    <nav class="sidebar-v7-nav" aria-label="Điều hướng chính">
-      <section v-for="group in sections" :key="group.label" class="sidebar-nav-group">
-        <h3>{{ group.label }}</h3>
-        <RouterLink
-          v-for="item in group.items"
-          :key="item.to"
-          :to="item.to"
-          class="nav-link nav-link-v7"
-          active-class="active"
-          :title="collapsed && !mobile ? item.label : undefined"
-          :aria-label="item.label"
-        >
-          <span class="nav-icon"><span class="material-symbols-outlined">{{ item.icon }}</span></span>
-          <span class="nav-label">{{ item.label }}</span>
-          <span class="nav-arrow material-symbols-outlined">chevron_right</span>
-        </RouterLink>
-      </section>
-    </nav>
+    <!-- Footer -->
+    <div class="sidebar-footer">
+      <RouterLink to="/account" class="flex gap-3 sidebar-user" title="Tài khoản & phiên đăng nhập" style="align-items: center; margin-bottom: 10px;">
+        <img v-if="auth.user?.avatar" :src="auth.user.avatar" alt="" style="width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--outline-variant);" />
+        <div v-else style="width: 34px; height: 34px; border-radius: 50%; background: var(--primary-container); display: grid; place-items: center; font-weight: 600; color: var(--on-primary); border: 1px solid var(--outline-variant);">{{ userInitial }}</div>
+        <div class="flex-1" style="overflow: hidden;">
+          <div style="font-weight: 600; font-size: 13px; color: var(--on-surface); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{ auth.user?.username }}</div>
+          <div class="muted2 text-xs">{{ auth.user?.role }}</div>
+        </div>
+        <span class="material-symbols-outlined symbol-sm muted2" aria-hidden="true">chevron_right</span>
+      </RouterLink>
 
-    <div class="sidebar-v7-footer">
-      <button class="sidebar-user" @click="logout" title="Đăng xuất">
-        <img v-if="auth.user?.avatar" :src="auth.user.avatar" alt="" />
-        <span v-else class="sidebar-avatar-fallback">{{ userInitial }}</span>
-        <span class="sidebar-user-copy">
-          <strong>{{ auth.user?.username }}</strong>
-          <small>{{ auth.user?.role || 'Staff' }}</small>
-        </span>
-        <span class="material-symbols-outlined logout-icon">logout</span>
+      <button class="btn btn-ghost btn-sm" style="width: 100%;" @click="logout">
+        <span class="material-symbols-outlined symbol-sm">logout</span>
+        Đăng xuất
       </button>
     </div>
   </aside>

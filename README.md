@@ -1,359 +1,201 @@
-# Discord Smart Ticket System v7.3.3 — OpenRouter AI + SmartLearn Quality + Ticket Intelligence
+<div align="center">
 
-Hệ thống ticket Discord chuyên nghiệp theo hướng interaction-first: panel gọn, menu/button/modal, trợ lý AI an toàn ngay trong ticket, dashboard quản trị, Rule Engine tiếng Việt, Knowledge Base lai, Action Engine có kiểm soát và router tách biệt dữ liệu theo từng cụm máy chủ.
+<img src="docs/images/hero-banner.jpg" alt="Discord Smart Ticket System Banner" width="100%" />
 
-Level Chat và reward Minecraft có thể bật theo guild bằng Dashboard. XP chỉ tính cho tin nhắn hợp lệ đáp ứng điều kiện role verify đã cấu hình; reward được đưa vào outbox có lease/idempotency để LobbySign xử lý an toàn. Xem [tài liệu Level Chat + Minecraft](docs/LEVEL_CHAT_MINECRAFT.md) để cấu hình JSON và chữ ký worker.
+# ⚡ Discord Smart Ticket System
 
-Ví dụ người chơi gửi:
+**Trung tâm điều hành hỗ trợ, AI đa nhà cung cấp, Broadcast Changelog Studio và quản trị cộng đồng cho máy chủ Discord & Minecraft.**
 
-> Server vừa lag, tôi mất đồ và giao dịch nạp tiền vẫn chưa nhận.
+[![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A518.18.0-339933?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org/)
+[![discord.js](https://img.shields.io/badge/discord.js-v14-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.js.org/)
+[![Vue 3](https://img.shields.io/badge/Vue-3%20%2B%20Vite%205-4FC08D?style=for-the-badge&logo=vue.js&logoColor=white)](https://vuejs.org/)
+[![Prisma](https://img.shields.io/badge/Prisma-5%20%2B%20SQLite-2D3748?style=for-the-badge&logo=prisma&logoColor=white)](https://www.prisma.io/)
+[![AI Providers](https://img.shields.io/badge/AI-OpenRouter%20%7C%20MiniMax%20%7C%20Claude-F59E0B?style=for-the-badge)](#3-ticket-đa-cụm-smartlearn--ai-đa-nhà-cung-cấp)
 
-Bot có thể tách thành nhiều nhu cầu độc lập, xác định người chơi đang hỏi **SMP, Survival, Skyblock, BoxPvP, Tu Tiên, FFA hay ChunkySMP**, trả lời từ đúng tài liệu của cụm đó, hỏi lại bằng button khi chưa chắc và hiện đúng hành động như **Tạo ticket**, **Báo giao dịch**, **Gọi staff** hoặc **Xem hướng dẫn**. AI không trực tiếp chạy console command, cộng tiền, cấp rank hay hoàn vật phẩm.
+[Kiến trúc](#2-kiến-trúc-hệ-thống) •
+[Ticket & AI](#3-ticket-đa-cụm-smartlearn--ai-đa-nhà-cung-cấp) •
+[Changelog Studio](#4-broadcast-changelog-studio--ai-summary-đa-ảnh) •
+[Cộng đồng & Watchdog](#5-cộng-đồng-level-chat-chatgames--anti-toxic-watchdog) •
+[Cài đặt](#6-cài-đặt--cấu-hình) •
+[Tài liệu](#9-tài-liệu-chi-tiết)
 
-## Level Chat — thẻ cấp độ và cấu hình có hướng dẫn
+</div>
 
-- `/level me`, `/rank` và thông báo lên cấp có thẻ PNG tạo ngay trên bot; lỗi tạo ảnh tự chuyển sang embed. `imageEnabled` mặc định `true`, `accentColor` mặc định `#5865F2`; Level Chat vẫn mặc định tắt.
-- Dashboard có biểu mẫu tiếng Việt, JSON nâng cao và thẻ minh họa. Cảnh báo khi rời bản chưa lưu; tải cấu hình lỗi không được thay bằng mặc định rồi lưu đè. Xem [hướng dẫn dashboard](docs/DASHBOARD_V7.md).
-- API từ chối tên trường chứa secret/token/API key và khóa nhạy cảm ở mọi cấp của JSON, nhưng giữ các trường mở rộng không nhạy cảm. Không nhập credential vào cấu hình.
-- Lỗi XP, đồng bộ role hoặc thông báo lên cấp được tách khỏi luồng ticket/AI. Bot dừng khởi động khi module command/event lỗi; supervisor giữ lịch khởi động lại và giới hạn retry hiện có.
-- Nâng cấp này không đổi công thức XP, schema, outbox hay chữ ký HMAC LobbySign. Không cần migration mới riêng cho thẻ cấp độ; vẫn áp dụng migration còn thiếu khi nâng cấp từ bản cũ.
-- Production phục vụ dashboard đã build qua Express; không public Vite dev/preview. Xem [giới hạn dependency còn lại](SECURITY.md#dependency-audit-snapshot-2026-08-30).
+---
 
+## 1. Tổng quan
 
-## Nâng cấp v7.3.3 — Trial Polish
+**Discord Smart Ticket System** hợp nhất **Discord Bot**, **Express API + Socket.IO** và **Vue 3 Web Dashboard** trong một hệ thống duy nhất, giúp đội ngũ quản trị vận hành nhiều cụm máy chủ (Skyblock, SkyFree, SMP, Survival, OneBlock…) hiệu quả, an toàn và trực quan:
 
-- Thêm **AI Playground** ngay trong Dashboard để thử prompt thật trước khi bật AI cho người chơi.
-- Hiển thị model thực tế, latency và input/output/reasoning token usage của lần thử.
-- Thêm runtime diagnostics cho OpenRouter: request, retry, success/failure, average latency và circuit breaker.
-- Model `:free` có failover một lần sang `openrouter/free` khi timeout/rate-limit/5xx; không che lỗi key/credit và không áp dụng cho paid model/embedding.
-- Không có migration database mới so với v7.3.2.
+- 🎫 **Hỗ trợ Ticket đa cụm**: định tuyến theo danh mục, transcript đầy đủ, gọi staff / đóng gọn gàng, đánh giá sau hỗ trợ.
+- 🧠 **AI đa nhà cung cấp**: tích hợp **OpenRouter**, **MiniMax** và **Claude API (`@anthropic-ai/sdk`)** với mã hóa API key theo guild, giới hạn ngân sách và theo dõi token/lỗi runtime.
+- 📣 **Broadcast Changelog Studio**: gom nháp theo cụm, tổng hợp bằng **AI Summary**, tự render Banner PNG và **chọn tối đa 5 ảnh trực tiếp từ kênh Discord** (không cần upload link ngoài).
+- 🛡️ **Kiểm duyệt & Cộng đồng**: Anti-Toxic Watchdog 2 lớp (Regex + AI), Level Chat & Rank Card, ChatGames và Reset Role đích an toàn.
 
-Chi tiết: [`CHANGELOG_v7.3.3_TRIAL_POLISH.md`](CHANGELOG_v7.3.3_TRIAL_POLISH.md).
+---
 
-## Nâng cấp v7.3.2 — OpenRouter AI Provider
+## 2. Kiến trúc hệ thống
 
-- AI thật của hệ thống dùng **OpenRouter** cho Intent Router, Grounded Answer, Ticket Triage và embedding; không còn cần `OPENAI_API_KEY`.
-- Model mặc định: `google/gemma-4-26b-a4b-it:free`. Có thể đổi model chính, Answer, Triage và Embedding ngay trên Dashboard.
-- Dashboard → **Smart Assistant → OpenRouter AI Provider** có ô nhập/rotate/xóa/test API key. Key được mã hóa AES-256-GCM trong bảng credential riêng và API config chỉ trả trạng thái + key hint, không trả key thô.
-- Có fallback `OPENROUTER_API_KEY` trong `.env` cho secret manager/production; key lưu từ Dashboard được ưu tiên.
-- Reasoning có thể bật/tắt và chọn `minimal/low/medium/high`; reasoning nội bộ không được hiển thị ra Discord.
-- Nếu OpenRouter chưa có key hoặc tạm lỗi, Rule Engine/Knowledge fallback vẫn hoạt động theo policy an toàn.
+<div align="center">
+  <img src="docs/images/architecture.jpg" alt="Kiến trúc hệ thống Discord Smart Ticket System" width="100%" />
+</div>
 
-Chi tiết: [`docs/OPENROUTER.md`](docs/OPENROUTER.md).
+| Thành phần | Công nghệ / Mã nguồn | Vai trò chính |
+| --- | --- | --- |
+| **Discord Bot** | Node.js, `discord.js` v14 · `src/bot/` | Slash commands (`/ticket`, `/changelog`, `/hoi`, `/watchdog`, `/ai-admin`…), xử lý modal/button/select menu, scheduler & DM nhắc việc |
+| **Backend API** | Express 4, Socket.IO · `src/api/` | REST API, realtime WebSocket, Discord OAuth2 + JWT, rate limiting, mã hóa AES webhook & API key AI |
+| **Web Dashboard** | Vue 3, Pinia, Vue Router, Vite 5 · `src/web/` | Quản lý Ticket, Knowledge/SmartLearn, AI & MiniMax, Claude AI, Changelogs Studio, Banner Generator |
+| **Database** | SQLite qua Prisma 5 · `prisma/schema.prisma` | Lưu bền vững cấu hình guild, ticket, transcript, changelog, chi phí/token AI, XP/Level và lịch sử moderation |
+| **AI Layer** | OpenRouter, MiniMax, Anthropic SDK · `src/intelligence/` | AI Summary, AI Admin Copilot, Ticket Agent, Private QA, phân loại ngữ cảnh Watchdog, tạo Poster |
 
-## Nâng cấp v7.3.0 — AI / SmartLearn / Ticket
+```mermaid
+flowchart LR
+    U[Người chơi & Staff trên Discord] <--> B[Discord Bot · discord.js v14]
+    W[Admin trên Web Dashboard · Vue 3] <--> A[Express API + Socket.IO]
+    B <--> A
+    A <--> D[(SQLite · Prisma 5)]
+    A <--> AI[OpenRouter / MiniMax / Claude API]
+    B <--> AI
+```
 
-- Ticket AI đọc tối đa 2–20 message gần nhất (mặc định 8) và giữ **ticket memory** bằng `aiSummary`, nên vẫn hiểu ngữ cảnh ở ticket dài mà không phải gửi toàn bộ lịch sử mỗi lần.
-- Grounded Answer có **Evidence Gate**: kết hợp retrieval score, chất lượng bài, độ mới, lifecycle, review deadline và độ chênh top result; nguồn yếu/mơ hồ/quá hạn review sẽ chuyển staff thay vì đoán.
-- Structured Ticket Triage lưu summary, suggested priority/tag, missing information, confidence, evidence và lý do cần người thật vào ticket.
-- Auto-priority chỉ được **nâng**, không tự hạ mức staff đã đặt; auto-tag merge chống trùng; sensitive escalation mặc định tắt và có cooldown chống ping spam.
-- SmartLearn có Learning Score, Evidence Score, Source Diversity, Conflict Score và negative signals; candidate mâu thuẫn bị khóa vào human review.
-- Ticket đã đóng có thể trở thành nguồn học sau khi lọc chỉ câu user + phản hồi staff public và redact credential/PII cơ bản.
-- Knowledge publish từ SmartLearn được đặt `reviewDueAt`; bài quá hạn review không còn được AI coi là nguồn đủ mạnh cho đến khi được xác minh lại.
-- Nút **Đã giải quyết / Cần Staff** ghi feedback thật cho detection/Knowledge, tạo vòng lặp chất lượng thay vì chỉ đoán độ hữu ích từ log.
-- Negative feedback được lưu như bằng chứng thất bại (`observedAnswer`), không tự biến câu trả lời AI sai thành nội dung Knowledge mới.
-- Dashboard hiển thị AI triage/evidence trực tiếp trên ticket và cho sort SmartLearn theo learning/conflict/occurrence.
+---
 
-Chi tiết migration, cấu hình và luồng an toàn: [`docs/AI_SMARTLEARN_TICKET_V73.md`](docs/AI_SMARTLEARN_TICKET_V73.md).
+## 3. Ticket đa cụm, SmartLearn & AI đa nhà cung cấp
 
-## SmartLearn v2 / Knowledge Manager
+<div align="center">
+  <img src="docs/images/ticket-ai-pipeline.jpg" alt="Luồng Ticket đa cụm, SmartLearn và Multi-AI" width="100%" />
+</div>
 
-- Phân loại candidate thành bài mới, alias, xác minh bài cũ hoặc revision.
-- Dashboard quản lý đầy đủ nội dung, alias, lifecycle, version, quality và cluster scope.
-- Knowledge đã xác minh có thể trả lời không cần AI Provider.
-- Xem tài liệu chi tiết tại [`docs/SMARTLEARN_V2.md`](docs/SMARTLEARN_V2.md).
+### Điểm nổi bật
+- **Panel Ticket tinh gọn**: giữ đúng hai thao tác chính **Gọi staff** và **Đóng**, trao đổi trực tiếp trong kênh ticket và quản trị tập trung trên Dashboard.
+- **Bản nháp AI an toàn**: bản nháp trả lời AI lưu bền vững để staff xem/sửa/duyệt trước khi gửi; trạng thái `QUEUED` / `UNCERTAIN` được phân tách rõ ràng để tránh gửi trùng.
+- **SmartLearn & Knowledge Base**: FAQ trong kênh được chọn dùng knowledge `PUBLIC/PUBLISHED` với ngưỡng chất lượng (`điểm ≥ 0.85`, `chênh ≥ 0.15`), học Q&A từ staff Reply trực tiếp, không gọi embedding nền bừa bãi.
+- **Quản lý 3 AI Provider linh hoạt** (API key mã hóa lưu theo guild trong `AiProviderCredential`):
 
-## Công nghệ
+| Provider | Vị trí sử dụng chính | Ghi chú cấu hình |
+| --- | --- | --- |
+| **Claude API** (`@anthropic-ai/sdk`) | Ticket Agent, Private QA (`/hoi` & tag bot), rà soát ticket, quét ảnh/domain quảng cáo nền, kiểm soát ngân sách ngày/tháng | Quản lý tại `/claude` trên Dashboard & `src/intelligence/providers/anthropic.js` |
+| **MiniMax** | Watchdog Lớp 2 (ưu tiên), AI Admin Copilot (`/ai-admin` + quota Coding Plan), hỗ trợ biên tập `/announce`, `/faq`, tạo Poster khuyến mãi | Model mặc định `MiniMax-M3` / `MiniMax-M3.1-Flash`, thinking mặc định tắt |
+| **OpenRouter** | Provider đa model cho Admin Copilot, tóm tắt, biên tập Changelog, fallback cho Watchdog & Poster ảnh | Cấu hình qua `OPENROUTER_API_KEY` hoặc lưu mã hóa trên Dashboard |
 
-- Discord.js 14
-- Express API + Socket.IO
-- Prisma + SQLite WAL
-- Vue 3 + Vite dashboard
-- Rule Engine tiếng Việt có trọng số, fuzzy matching và xử lý phủ định
-- OpenRouter Responses API cho intent fallback, grounded answer và ticket triage
-- Hybrid Knowledge Search: từ khóa mở rộng + embedding tùy chọn
-- Ticket, form động, claim, close, transcript, SLA, auto-action và audit log
+> `aiAdminOnly` mặc định `true`: các tác vụ model quản trị chỉ chạy khi ADMIN chủ động kích hoạt, chọn nguồn, duyệt nháp và xác nhận áp dụng.
 
-## Yêu cầu
+---
 
-- Node.js 18.18 trở lên; Node.js 20 LTS được khuyến nghị.
-- npm 9 trở lên.
-- Discord application có bot và OAuth2 callback.
-- Bật **Message Content Intent** nếu bot cần đọc tin nhắn hỗ trợ thông thường.
-- OpenRouter API key chỉ cần khi bật AI thật/embedding; có thể nhập trực tiếp trong Dashboard hoặc qua `.env`.
+## 4. Broadcast Changelog Studio & AI Summary đa ảnh
 
-## Cài đặt mới
+<div align="center">
+  <img src="docs/images/changelog-studio.jpg" alt="Broadcast Changelog Studio và AI Summary chọn nhiều ảnh từ kênh Discord" width="100%" />
+</div>
 
-```bash
-cp .env.example .env
-npm ci
-npm --prefix src/web ci
-npm run setup
+Quy trình biên tập & phát sóng bản cập nhật **100% ngay trong Discord** bằng `/changelog`:
+
+1. **Ghi nhận nhanh theo cụm**: dùng `/changelog ghi` (popup modal) hoặc `/changelog nhanh` (1 dòng có autocomplete) để lưu bản nháp `DRAFT`.
+2. **Gom cụm & AI Summary**: mở `/changelog studio` → chọn nhiều bản nháp cụm → bấm **✨ AI Summary** để AI chuẩn hóa tiêu đề, tóm tắt và nội dung Markdown đẹp mắt.
+3. **Chọn tối đa 5 ảnh trực tiếp từ kênh Discord** *(mới)*: không cần upload link ngoài!
+   - Ngay sau khi bấm **✨ AI Summary**, bot mở trình chọn ảnh lấy trực tiếp từ kênh kho ảnh Discord **`1390995261177987086`** (cấu hình được qua `CHANGELOG_IMAGE_SOURCE_CHANNEL_ID`).
+   - Hỗ trợ chọn cùng lúc **1 đến 5 ảnh**: ảnh đầu tiên làm **Banner chính** của Embed, tối đa 4 ảnh còn lại được đính kèm chung vào bài đăng (hiển thị đầy đủ cả khi **🧪 Gửi thử DM**).
+   - Hoặc dùng nhanh `/changelog studio lay_anh_kenh:True`, hoặc gõ `moi` / dán ID hoặc link tin nhắn Discord trong modal **🖼️ Banner & Ping**.
+4. **Xem trước, Hẹn giờ & Phát sóng**: hỗ trợ gửi thử DM, tự tạo Banner PNG theo theme màu, tự mở Thread thảo luận, ghim bài sau khi đăng, xuất file `.md` và sửa trực tiếp bài đã đăng (**Live Edit**).
+
+---
+
+## 5. Cộng đồng: Level Chat, ChatGames & Anti-Toxic Watchdog
+
+<div align="center">
+  <img src="docs/images/community-features.jpg" alt="Level Chat, ChatGames và Anti-Toxic Watchdog 2 lớp" width="100%" />
+</div>
+
+| Tính năng | Mô tả |
+| --- | --- |
+| **🛡️ Anti-Toxic Watchdog 2 lớp** | Lớp 1 (Regex siêu nhanh `<5ms`) + Lớp 2 (AI ngữ cảnh ưu tiên MiniMax, fallback OpenRouter) qua `/watchdog`. Quét spam, invite, domain và ảnh đáng ngờ chạy nền |
+| **📈 Level Chat & Rank Card** | Tích lũy XP tự nhiên theo chat, render Rank Card sắc nét bằng `@resvg/resvg-js`, cấu hình role thưởng theo cấp an toàn |
+| **🎮 ChatGames** | Mini-game tương tác trực tiếp trong kênh chat giúp giữ nhiệt cộng đồng |
+| **🔐 Reset Role đích an toàn** | Công cụ preview / apply / restore để gỡ đúng role mục tiêu (kể cả staff/operator) mà vẫn giữ nguyên role khác và XP |
+
+---
+
+## 6. Cài đặt & Cấu hình
+
+### Yêu cầu hệ thống
+- **Node.js** `>= 18.18.0`
+- **npm** `>= 9.0.0` (dự án khai báo `npm@10.9.2`)
+
+### Bước 1: Cài đặt dependency & tạo `.env`
+
+```powershell
+npm run install:all
+```
+
+Sao chép [.env.example](.env.example) thành `.env` và điền thông tin môi trường thực tế:
+
+| Nhóm biến | Biến chính | Mục đích |
+| --- | --- | --- |
+| **Database** | `DATABASE_URL` | SQLite, ví dụ `file:./data.db` (tính tương đối từ `prisma/`) |
+| **Discord Bot** | `BOT_TOKEN`, `CLIENT_ID`, `GUILD_ID` | Bot, Application ID và Guild chính |
+| **OAuth2 Dashboard** | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_REDIRECT_URI` | Đăng nhập Discord OAuth2 (phải khớp Developer Portal) |
+| **Bảo mật** | `JWT_SECRET`, `BOT_API_SECRET`, `WEBHOOK_ENCRYPTION_KEY` | Hai secret ≥32 ký tự + khóa mã hóa 32 byte (base64/hex) cho webhook & API key AI |
+| **Kết nối & Web** | `PUBLIC_BASE_URL`, `WEB_ORIGIN`, `PORT`, `API_URL` | Địa chỉ dashboard, allowlist origin và cổng API (mặc định `3001`) |
+| **AI Providers** | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `ANTHROPIC_API_KEY`, `MINIMAX_API_KEY` | Có thể để trống trong `.env` và nhập trực tiếp (mã hóa) trên Dashboard |
+| **Changelog Ảnh** | `CHANGELOG_IMAGE_SOURCE_CHANNEL_ID`, `CHANGELOG_UPLOAD_JSON_LIMIT` | Mặc định kênh ảnh `1390995261177987086` và giới hạn JSON `28mb` cho 5 ảnh |
+
+> **Bảo mật Production:** đặt `COOKIE_SECURE=true`, dùng HTTPS và sao lưu an toàn `WEBHOOK_ENCRYPTION_KEY` cùng file SQLite.
+
+---
+
+## 7. Database & Chạy ứng dụng
+
+### Khởi chạy Production
+> Luôn sao lưu SQLite nhất quán trước khi áp migration trên dữ liệu đang vận hành. `db:push` đã bị khóa để bảo vệ database thật.
+
+```powershell
+npm run db:generate
+npm run db:deploy
 npm run setup-admin
-npm start
-```
-
-`npm run setup` thực hiện:
-
-```text
-db:generate → db:deploy → seed:clusters → seed:options → seed:knowledge → build
-```
-
-Dashboard/API mặc định chạy tại `http://localhost:3001`.
-
-## Nâng cấp từ v4 hoặc project cũ
-
-Sao lưu trước:
-
-```bash
-cp prisma/data.db prisma/data.db.backup
-```
-
-Sau đó:
-
-```bash
-npm ci
-npm --prefix src/web ci
-npm run db:generate
-npm run db:deploy
-npm run seed:clusters
-npm run seed:options
-npm run seed:knowledge
 npm run build
 npm start
 ```
 
-Nếu database cũ chưa từng dùng Prisma migrations và được tạo bằng `db push`, **không chạy `db push` tiếp trên production**. Sau khi tạo backup và thử restore thành công, chạy:
+- `npm start` chạy supervisor cho cả **API** và **Bot** (tự chạy `db:generate` và `db:deploy` trước khi mở tiến trình).
+- Dashboard đã build được phục vụ ngay tại cổng `PORT` cùng API và Socket.IO (mặc định `http://localhost:3001`).
+- Nếu gặp database legacy chưa có migration history (`P3005`), xem `scripts/baseline-existing-db.js`.
 
-```bash
+### Phát triển cục bộ (Dev)
+
+```powershell
 npm run db:generate
-BASELINE_EXISTING_DB=I_HAVE_A_VERIFIED_BACKUP npm run db:baseline-existing
 npm run db:deploy
+npm run dev
 ```
 
-Script baseline sẽ kiểm tra bảng/cột quan trọng trước khi đánh dấu migration; nếu schema cũ không đủ, nó dừng mà không giả vờ nâng cấp thành công.
+Vite dev server mở tại `http://localhost:5173` và proxy `/api`, `/auth`, `/socket.io` sang `http://localhost:3001` (đổi được qua `API_TARGET`).
 
-## Cấu hình `.env`
+---
 
-```dotenv
-NODE_ENV=production
-PORT=3001
-WEB_ORIGIN=https://ticket.example.com
-API_URL=http://127.0.0.1:3001
-DATABASE_URL="file:./data.db"
+## 8. Kiểm tra chất lượng & Bảo mật
 
-BOT_TOKEN=
-CLIENT_ID=
-GUILD_ID=
-
-DISCORD_CLIENT_ID=
-DISCORD_CLIENT_SECRET=
-DISCORD_REDIRECT_URI=https://ticket.example.com/auth/callback
-
-JWT_SECRET=
-BOT_API_SECRET=
-ALLOW_INSECURE_BOT_API=false
-
-# Có thể để trống và nhập key trong Dashboard → Smart Assistant.
-OPENROUTER_API_KEY=
-OPENROUTER_MODEL=google/gemma-4-26b-a4b-it:free
-OPENROUTER_ANSWER_MODEL=
-OPENROUTER_TRIAGE_MODEL=
-OPENROUTER_EMBEDDING_MODEL=openai/text-embedding-3-small
-OPENROUTER_HTTP_REFERER=https://ticket.example.com
-OPENROUTER_APP_TITLE=Discord Smart Ticket
-
-# Tùy chọn: số lần một tiến trình được tự restart trong 5 phút
-PROCESS_RESTART_LIMIT=5
+```powershell
+npm run db:validate      # Kiểm tra schema Prisma
+npm run check            # Kiểm tra cú pháp mã nguồn
+npm run security:scan    # Quét bảo mật cơ bản
+npm test                 # Unit tests & kiểm tra migrations (SQLite tạm cô lập)
+npm run build            # Build Vue 3 Dashboard
 ```
 
-Tạo secret mạnh:
+`npm test` tự tạo SQLite tạm đã migrate và xóa các biến credential/guild/bot/API vận hành trước khi nạp mã, đảm bảo an toàn khi kiểm thử cục bộ.
 
-```bash
-node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
-```
+---
 
-Dùng hai giá trị khác nhau cho `JWT_SECRET` và `BOT_API_SECRET`.
+## 9. Tài liệu chi tiết
 
-> Khi nâng cấp từ bản cũ hoặc khi từng chia sẻ source/backup, hãy rotate Discord Bot Token, Discord Client Secret, JWT secret và Bot API secret trước khi deploy.
-
-
-## Bảo mật và nâng cấp v7.2.2
-
-- Dashboard bắt buộc OAuth `state`; refresh token nằm trong cookie `HttpOnly`, access token chỉ giữ trong memory.
-- REST và Socket.IO cùng áp RBAC + `allowedOptions`; VIEWER là read-only.
-- Không render HTML từ nội dung Discord; transcript HTML/Markdown được escape.
-- Upload ảnh kiểm tra magic bytes, MIME, dimensions và kích thước; không lưu data URL trong SQLite.
-- Webhook dùng HTTPS-only, chống SSRF, secret AES-GCM, HMAC và durable retry/dead-letter.
-- Production phải dùng migration (`db:deploy`), không dùng `db push`.
-- Xem checklist và quy trình ứng cứu tại [`SECURITY.md`](SECURITY.md).
-
-Trước khi deploy bản này, chạy:
-
-```bash
-npm ci
-npm --prefix src/web ci
-npm run verify
-```
-
-`npm run verify` phải hoàn tất Prisma validate/generate, syntax scan, security scan, unit test, migration test và Vite build.
-
-## Cấu hình SmartLearn
-
-Vào:
-
-```text
-Dashboard → SmartLearn → Cấu hình
-```
-
-Thiết lập tối thiểu:
-
-- `smartLearnEnabled`: bật vòng lặp học có kiểm duyệt.
-- `smartLearnReviewChannelId`: channel nhận candidate review.
-- `smartLearnReviewerRoleIds`: role staff được bỏ phiếu.
-- `smartLearnAdminRoleIds`: role được duyệt nội dung nhạy cảm.
-- `smartLearnDeliveryMode`: `channel`, `dm` hoặc `both`.
-- `smartLearnStaffVotesRequired`: số staff cần đồng thuận.
-- `smartLearnDuplicateThreshold`: ngưỡng gộp câu tương tự.
-
-Không bật `dm`/`both` với quá nhiều reviewer. Bot có giới hạn `smartLearnMaxDmReviewers` để tránh spam DM.
-
-## Cấu hình Smart Assistant
-
-Vào:
-
-```text
-Dashboard → Cấu hình → Smart AI
-```
-
-Các thiết lập Smart Assistant và Ticket AI:
-
-- Bật Smart Support và chọn channel được phép.
-- Chế độ chỉ phản hồi khi mention cho channel đông người.
-- Rule threshold và AI threshold.
-- Conversation memory, TTL và số tin nhắn ngữ cảnh.
-- Clarification threshold.
-- Multi-intent và số intent tối đa.
-- Fuzzy matching.
-- Cache response, retry AI và burst limit.
-- Knowledge Base, grounded answer và escalation channel/role.
-- Ticket compact mode và một-panel AI.
-- Chế độ AI trong ticket: `off`, `passive`, `balanced`, `active`.
-- Chỉ hỗ trợ chủ ticket, chỉ phản hồi câu hỏi, tự nhường sau claim.
-- Ngưỡng confidence, cooldown, giới hạn số gợi ý và độ dài câu trả lời.
-- Tự chuyển staff cho yêu cầu nhạy cảm và tự tạo tóm tắt ngắn.
-
-Khi danh sách channel trống, bot chỉ phản hồi khi được mention. Bên trong ticket, luồng In-ticket AI riêng sẽ xử lý theo policy và không dùng luồng hỗ trợ công khai.
-
-
-## Thiết lập cụm máy chủ
-
-Vào:
-
-```text
-Dashboard → Cụm máy chủ
-```
-
-Mỗi cụm có thể cấu hình:
-
-- Tên, key, emoji, màu và alias nhận diện.
-- Discord category dùng để tạo/move ticket.
-- Danh sách support channel để tự suy ra cụm.
-- Danh sách staff role riêng của cụm.
-- Trạng thái bật/tắt và thứ tự hiển thị.
-
-Trong `Dashboard → Cấu hình → Smart AI`, bật **Yêu cầu xác định cụm**, **Chọn cụm trước khi tạo ticket** và khai báo channel map nếu cần:
-
-```json
-{
-  "111111111111111111": "survival",
-  "222222222222222222": "skyblock",
-  "333333333333333333": "chunkysmp"
-}
-```
-
-Đặt scope cho từng loại ticket tại `Dashboard → Loại ticket`, và scope tài liệu tại `Dashboard → Knowledge Base`. Dùng `*` cho nội dung toàn hệ thống.
-
-## Quản lý Knowledge Base
-
-Vào:
-
-```text
-Dashboard → Knowledge Base
-```
-
-Mỗi bài gồm tiêu đề, tóm tắt, nội dung, category, keywords, nguồn và action JSON.
-
-```json
-[
-  { "type": "ticket", "label": "Tạo ticket mất đồ" },
-  { "type": "escalate", "label": "Gọi staff" },
-  { "type": "channel", "label": "Kênh hỗ trợ", "channelId": "123456789012345678" },
-  { "type": "link", "label": "Xem quy định", "url": "https://example.com/rules" }
-]
-```
-
-Không đặt token, mật khẩu, webhook bí mật hoặc thông tin thanh toán nhạy cảm trong Knowledge Base.
-
-## AI & Actions
-
-Vào:
-
-```text
-Dashboard → AI & Actions
-```
-
-Trang này hiển thị detection, helpful rate, intent/source/action phổ biến, action lỗi, hội thoại đang hoạt động, trường hợp chờ làm rõ và feedback chờ admin duyệt.
-
-## Kiểm thử
-
-```bash
-npm run check
-npm test
-npm run build
-```
-
-Sau khi cài đầy đủ dependency:
-
-```bash
-npm run verify
-```
-
-## Cấu trúc Smart Assistant
-
-```text
-src/clusters/
-├── clusterCatalog.js
-└── clusterBootstrap.js
-
-src/intelligence/
-├── text.js
-├── ruleEngine.js
-├── aiRuntime.js
-├── aiClassifier.js
-├── intentRouter.js
-├── conversationEngine.js
-├── knowledgeSearch.js
-├── embeddingClient.js
-└── groundedAnswer.js
-
-src/actions/
-├── actionRegistry.js
-└── smartActionHandler.js
-
-src/bot/handlers/
-├── smartMessageHandler.js
-├── smartButtonHandler.js
-├── formModalHandler.js
-└── formWizardHandler.js
-```
-
-## Nguyên tắc bảo mật
-
-- Không commit `.env`, database hoặc credentials.
-- Không bật `ALLOW_INSECURE_BOT_API` ở production.
-- Chỉ bật Smart Assistant tại channel cần thiết.
-- AI không được tự tạo action mới.
-- Action Engine không hỗ trợ console command.
-- Hành động nhạy cảm phải có staff duyệt.
-- Luôn sao lưu SQLite trước khi migrate/push schema.
+| Tài liệu | Nội dung |
+| --- | --- |
+| [docs/ticket-usage.md](docs/ticket-usage.md) | Ticket: người chơi, staff, transcript và đánh giá |
+| [docs/ai-moderation-usage.md](docs/ai-moderation-usage.md) | AI, SmartLearn, moderation và quy trình nâng cấp |
+| [docs/chatgames-usage.md](docs/chatgames-usage.md) | Hướng dẫn ChatGames |
+| [docs/level-chat-usage.md](docs/level-chat-usage.md) | Level Chat, Rank Card và thiết lập role an toàn |
+| [docs/role-reset-usage.md](docs/role-reset-usage.md) | Preview / Apply / Restore role đích |
+| [docs/seasonal-events.md](docs/seasonal-events.md) | Sự kiện theo mùa & tạo poster |
+| [docs/security-and-operations.md](docs/security-and-operations.md) | Bảo mật và vận hành hệ thống |
+| [plans/261010-2052-admin-ai-moderation-and-targeted-verification-role-reset/plan.md](plans/261010-2052-admin-ai-moderation-and-targeted-verification-role-reset/plan.md) | Kế hoạch AI quản trị và reset role xác minh |
+| [plans/261007-minimax-ai-moderation/plan.md](plans/261007-minimax-ai-moderation/plan.md) | Kế hoạch AI / Moderation |

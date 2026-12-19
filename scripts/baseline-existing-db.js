@@ -28,6 +28,17 @@ const preHardening = [
   '20260731113000_smartlearn_v1',
   '20260731143000_smartlearn_v2_knowledge_manager',
 ];
+const legacyCoreTables = [
+  'Option', 'Ticket', 'Message', 'AuditLog', 'Staff', 'CannedResponse', 'RefreshToken',
+  'Rating', 'AutoTagRule', 'Faq', 'Webhook', 'PushSubscription', 'TicketCreateLog',
+  'GuildConfig', 'GeneratedBanner',
+];
+const legacyCoreColumns = {
+  Option: ['formFields', 'inheritFormFromId', 'ticketGuidance'],
+  Ticket: ['firstResponseAt', 'formData', 'watchers'],
+  Message: ['isInternal', 'attachments'],
+  GuildConfig: ['ticketCooldownSeconds', 'ticketGuidance', 'globalMaxOpenPerUser'],
+};
 const requiredTables = [
   'Option', 'Ticket', 'Message', 'AuditLog', 'Staff', 'CannedResponse', 'RefreshToken',
   'Rating', 'AutoTagRule', 'Faq', 'Webhook', 'PushSubscription', 'TicketCreateLog',
@@ -55,11 +66,16 @@ const prisma = new PrismaClient();
 try {
   const tableRows = await prisma.$queryRawUnsafe("SELECT name FROM sqlite_master WHERE type='table'");
   const tables = new Set(tableRows.map((row) => row.name));
-  const missingTables = requiredTables.filter((name) => !tables.has(name));
+  const hasMigrationHistory = tables.has('_prisma_migrations');
+  const isLegacyCore = !tables.has('Cluster') && legacyCoreTables.every((name) => tables.has(name));
+  const requiredSchema = isLegacyCore
+    ? { tables: legacyCoreTables, columns: legacyCoreColumns, migrations: [preHardening[0]] }
+    : { tables: requiredTables, columns: criticalColumns, migrations: [...preHardening] };
+  const missingTables = requiredSchema.tables.filter((name) => !tables.has(name));
   if (missingTables.length) {
-    throw new Error(`Database không đủ schema v7.2.2 để baseline. Thiếu: ${missingTables.join(', ')}`);
+    throw new Error(`Database không đủ schema để baseline an toàn. Thiếu: ${missingTables.join(', ')}`);
   }
-  for (const [table, columns] of Object.entries(criticalColumns)) {
+  for (const [table, columns] of Object.entries(requiredSchema.columns)) {
     const rows = await prisma.$queryRawUnsafe(`PRAGMA table_info(\"${table}\")`);
     const actual = new Set(rows.map((row) => row.name));
     const missing = columns.filter((column) => !actual.has(column));
@@ -67,15 +83,15 @@ try {
   }
 
   let applied = new Set();
-  try {
+  if (hasMigrationHistory) {
     const rows = await prisma.$queryRawUnsafe(
       'SELECT migration_name FROM "_prisma_migrations" WHERE rolled_back_at IS NULL AND finished_at IS NOT NULL',
     );
     applied = new Set(rows.map((row) => row.migration_name));
-  } catch { /* db push database has no migration table yet */ }
+  }
 
-  const migrations = [...preHardening];
-  if (tables.has('TicketCreationLock') && tables.has('WebhookDelivery')) {
+  const migrations = [...requiredSchema.migrations];
+  if (!isLegacyCore && tables.has('TicketCreationLock') && tables.has('WebhookDelivery')) {
     migrations.push('20260807000000_security_hardening');
   }
 

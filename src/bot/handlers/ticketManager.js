@@ -12,39 +12,222 @@ import {
   ActionRowBuilder,
   Colors,
   MessageFlags,
+  OverwriteType,
 } from 'discord.js';
 import { getConfig, createTicket as apiCreateTicket, getOptions, getClusters, updateTicketChannel, updateTicketWorkflow, getStaff, cancelTicketCreation } from '../utils/api.js';
 import { setTicket } from '../utils/ticketCache.js';
 import logger from '../utils/logger.js';
 import { buildTicketPanelPayload } from './ticketPanel.js';
 import { mergeClusters } from '../../clusters/clusterCatalog.js';
+import { canReceiveTicketChannelAccess, splitTicketStaffAccess } from '../security/ticketAccessPolicy.js';
+import { BotGuard } from '../security/botGuard.js';
+
+export { canReceiveTicketChannelAccess } from '../security/ticketAccessPolicy.js';
+
+export function ticketRoleOverwrite(id, permissions) {
+  return { id: String(id), type: OverwriteType.Role, ...permissions };
+}
+
+export function ticketMemberOverwrite(id, permissions) {
+  return { id: String(id), type: OverwriteType.Member, ...permissions };
+}
 
 /**
- * Lấy hoặc tạo category trong guild theo tên
+ * Tạo tiền tố (prefix) cho tên kênh ticket theo cụm máy chủ hoặc loại ticket.
+ * Ví dụ: Cụm Skyblock -> skyblock-0768, Survival -> survival-0768
  */
-async function getOrCreateCategory(guild, categoryName) {
-  let category = guild.channels.cache.find(
-    (c) => c.type === ChannelType.GuildCategory && c.name === categoryName
+export function getTicketChannelPrefix(cluster, optionData) {
+  const raw = cluster?.key || cluster?.name || optionData?.key || optionData?.name || 'ticket';
+  const prefix = String(raw)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 20);
+
+  return prefix || 'ticket';
+}
+
+/**
+ * Trả về emoji trạng thái cho kênh ticket: Khẩn cấp là 🔴, bình thường là 🟢
+ */
+export function getPriorityEmoji(priority) {
+  return priority === 'urgent' ? '🔴' : '🟢';
+}
+
+/**
+ * Tạo tên kênh ticket kèm emoji trạng thái:
+ * - Khẩn: 🔴-<prefix>-<id>
+ * - Bình thường: 🟢-<prefix>-<id>
+ */
+export function buildTicketChannelName({ priority = 'normal', prefix = 'ticket', ticketNum, claimerName = null }) {
+  const emoji = getPriorityEmoji(priority);
+  const formattedNum = String(ticketNum).padStart(4, '0');
+  if (claimerName) {
+    const safeClaimer = claimerName.toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+    return `${emoji}-${safeClaimer}-${formattedNum}`;
+  }
+  return `${emoji}-${prefix}-${formattedNum}`;
+}
+
+/**
+ * Cập nhật emoji trạng thái trên tên kênh Discord khi priority thay đổi
+ */
+export async function updateChannelPriorityName(channel, priority) {
+  try {
+    if (!channel || typeof channel.setName !== 'function') return;
+    const currentName = channel.name || '';
+    const targetEmoji = getPriorityEmoji(priority);
+
+    let newName;
+    if (currentName.startsWith('🟢-') || currentName.startsWith('🔴-')) {
+      newName = `${targetEmoji}-${currentName.slice(3)}`;
+    } else if (currentName.startsWith('🟢') || currentName.startsWith('🔴')) {
+      newName = `${targetEmoji}-${currentName.slice(2).replace(/^[-\s]+/, '')}`;
+    } else {
+      newName = `${targetEmoji}-${currentName}`;
+    }
+
+    if (newName !== currentName) {
+      await channel.setName(newName.slice(0, 100), `Cập nhật priority: ${priority}`);
+    }
+  } catch (error) {
+    logger.warn('Không thể đổi tên channel theo priority:', error.message);
+  }
+}
+
+/**
+ * Tìm role Admin trên server (ưu tiên config.adminRoleId, role tên ADMIN/Admin/Quản trị viên, hoặc role có quyền Administrator)
+ */
+export function findAdminRole(guild, config = {}) {
+  if (!guild?.roles?.cache) return null;
+
+  if (config.adminRoleId && guild.roles.cache.has(config.adminRoleId)) {
+    return guild.roles.cache.get(config.adminRoleId);
+  }
+
+  const roles = [...guild.roles.cache.values()];
+
+  const nameMatched = roles.find((r) => 
+    !r.managed && /^(admin|administrator|quản\s*trị\s*viên)$/i.test(r.name.trim())
   );
+  if (nameMatched) return nameMatched;
+
+  const adminPermRole = roles
+    .filter((r) => !r.managed && r.id !== guild.id && r.permissions?.has?.(PermissionFlagsBits.Administrator))
+    .sort((a, b) => (b.position || 0) - (a.position || 0))[0];
+  if (adminPermRole) return adminPermRole;
+
+  if (config.smartEscalationRoleId && guild.roles.cache.has(config.smartEscalationRoleId)) {
+    return guild.roles.cache.get(config.smartEscalationRoleId);
+  }
+
+  return null;
+}
+
+/**
+ * Thông báo và ping role Admin khi ticket chuyển sang trạng thái khẩn (urgent)
+ */
+export async function notifyUrgentPriority(channel, ticket, actorUser = null) {
+  try {
+    const config = await getConfig().catch(() => ({}));
+    const cfg = config?.data || config || {};
+    const adminRole = findAdminRole(channel.guild, cfg);
+
+    const ticketNumber = String(ticket.ticketNum || 0).padStart(4, '0');
+    const actorMention = actorUser ? `<@${actorUser.id}>` : 'Staff';
+
+    const embed = new EmbedBuilder()
+      .setColor(0xed4245)
+      .setTitle('🚨 TICKET CHUYỂN SANG TRẠNG THÁI KHẨN')
+      .setDescription([
+        `• **Mức độ:** 🔴 **Ưu tiên Khẩn**`,
+        `• **Người thực hiện:** ${actorMention}`,
+        `• **Yêu cầu:** Cần Quản trị viên / Admin hỗ trợ xử lý ngay!`,
+      ].join('\n'))
+      .setFooter({ text: `Ticket #${ticketNumber}` })
+      .setTimestamp();
+
+    const payload = {
+      embeds: [embed],
+    };
+
+    if (adminRole) {
+      payload.content = `<@&${adminRole.id}>`;
+      payload.allowedMentions = { roles: [adminRole.id] };
+    }
+
+    await channel.send(payload);
+  } catch (error) {
+    logger.warn('Không thể ping role admin khi đổi priority khẩn:', error.message);
+  }
+}
+
+/**
+ * Lấy hoặc tạo category trong guild theo tên hoặc theo cụm máy chủ
+ */
+export async function getOrCreateCategory(guild, categoryName, cluster = null) {
+  if (cluster?.discordCategoryId) {
+    const byId = guild.channels.cache.get(cluster.discordCategoryId)
+      || await guild.channels.fetch(cluster.discordCategoryId).catch(() => null);
+    if (byId && byId.type === ChannelType.GuildCategory) return byId;
+  }
+
+  const targetUpper = String(categoryName || '').trim().toUpperCase();
+  const clusterNameUpper = cluster?.name ? String(cluster.name).trim().toUpperCase() : '';
+  const clusterKeyUpper = cluster?.key ? String(cluster.key).trim().toUpperCase() : '';
+
+  let category = guild.channels.cache.find((c) => {
+    if (c.type !== ChannelType.GuildCategory) return false;
+    const nameUpper = String(c.name || '').trim().toUpperCase();
+    if (nameUpper === targetUpper) return true;
+    if (clusterNameUpper && (
+      nameUpper.includes(`TICKET ${clusterNameUpper}`) ||
+      nameUpper.includes(`TICKET-${clusterNameUpper}`)
+    )) return true;
+    if (clusterKeyUpper && (
+      nameUpper.includes(`TICKET ${clusterKeyUpper}`) ||
+      nameUpper.includes(`TICKET-${clusterKeyUpper}`)
+    )) return true;
+    return false;
+  });
+
   if (!category) {
     logger.info(`Tạo category mới: "${categoryName}"`);
+    const permissionOverwrites = guild.roles?.everyone
+      ? [{ id: guild.roles.everyone, deny: [PermissionFlagsBits.ViewChannel] }]
+      : [];
     category = await guild.channels.create({
       name: categoryName,
       type: ChannelType.GuildCategory,
       position: 0,
+      ...(permissionOverwrites.length ? { permissionOverwrites } : {}),
     });
   }
   return category;
 }
 
-export function canReceiveTicketChannelAccess(staff, optionId) {
-  if (!/^\d{15,22}$/.test(String(staff?.discordId || ''))) return false;
-  if (staff.allOptions === true) return true;
-  const allowedIds = Array.isArray(staff.allowedOptions)
-    ? staff.allowedOptions.map(String)
-    : String(staff.allowedOptions || '').split(',').map((id) => id.trim()).filter(Boolean);
-  return allowedIds.length === 0 || allowedIds.includes(String(optionId));
+/**
+ * Đảm bảo toàn bộ các cụm đang hoạt động đều có sẵn Category TICKET trên Discord
+ */
+export async function ensureClusterCategories(guild, clusters = []) {
+  if (!guild?.channels) return [];
+  await guild.channels.fetch().catch(() => {});
+  const results = [];
+  for (const cluster of (Array.isArray(clusters) ? clusters : [])) {
+    if (!cluster || cluster.isActive === false) continue;
+    const categoryName = `${cluster.emoji || '🗺️'} TICKET ${String(cluster.name || cluster.key).toUpperCase()}`;
+    const cat = await getOrCreateCategory(guild, categoryName, cluster).catch((err) => {
+      logger.warn(`Không thể tạo category cho cụm ${cluster.key}:`, err.message);
+      return null;
+    });
+    if (cat) results.push({ clusterKey: cluster.key, categoryId: cat.id, name: cat.name });
+  }
+  return results;
 }
+
 
 /**
  * Tạo ticket channel mới
@@ -55,12 +238,54 @@ export async function createTicket(interaction, type, optionId, formData = null,
   let createdTicketId = null;
 
   try {
-    const config = await getConfig();
+    if (user?.id) {
+      const rateLimit = BotGuard.checkTicketRateLimit(user.id);
+      if (!rateLimit.allowed) {
+        const msg = `⏳ Bạn đang thao tác quá nhanh. Vui lòng đợi **${rateLimit.retryAfterSeconds}s** trước khi tạo ticket tiếp theo.`;
+        if (interaction.deferred && interaction.editReply) {
+          await interaction.editReply({ content: msg, components: [] }).catch(() => {});
+        } else if (interaction.reply) {
+          await interaction.reply({ content: msg, flags: MessageFlags.Ephemeral }).catch(() => {});
+        }
+        throw new Error(rateLimit.reason);
+      }
+    }
+
+    if (guild?.id) {
+      const guildVelocity = BotGuard.checkGuildTicketVelocity(guild.id);
+      if (!guildVelocity.allowed) {
+        const msg = guildVelocity.reason;
+        if (interaction.deferred && interaction.editReply) {
+          await interaction.editReply({ content: msg, components: [] }).catch(() => {});
+        } else if (interaction.reply) {
+          await interaction.reply({ content: msg, flags: MessageFlags.Ephemeral }).catch(() => {});
+        }
+        throw new Error(guildVelocity.reason);
+      }
+    }
+
+    // Làm sạch và khử mã độc trong formData (ngăn Command Injection, Mass Mentions, XSS)
+    let sanitizedFormData = formData;
+    if (formData && typeof formData === 'object') {
+      sanitizedFormData = {};
+      for (const [k, v] of Object.entries(formData)) {
+        if (v && typeof v === 'object') {
+          sanitizedFormData[k] = { ...v, value: BotGuard.sanitizeInput(v.value, { maxLength: 1000 }) };
+        } else {
+          sanitizedFormData[k] = BotGuard.sanitizeInput(v, { maxLength: 1000 });
+        }
+      }
+    }
+
+    // Lấy song song config, options, và clusters để giảm latency
+    if (!optionId) throw new Error('Thiếu optionId');
+    const [config, options, clusterRows] = await Promise.all([
+      getConfig().catch(() => ({})),
+      getOptions(),
+      getClusters().catch(() => []),
+    ]);
     const cfg = config?.data || config || {};
 
-    // Lấy option data — bắt buộc phải có
-    if (!optionId) throw new Error('Thiếu optionId');
-    const [options, clusterRows] = await Promise.all([getOptions(), getClusters().catch(() => [])]);
     const optionData = options.find((o) => String(o.id) === String(optionId));
     if (!optionData) throw new Error(`Option không tồn tại: ${optionId}`);
     const clusters = mergeClusters(clusterRows);
@@ -73,15 +298,21 @@ export async function createTicket(interaction, type, optionId, formData = null,
 
     // Ưu tiên category theo cụm, sau đó mới dùng category theo loại ticket.
     let category;
-    if (cluster?.discordCategoryId) category = guild.channels.cache.get(cluster.discordCategoryId);
+    if (cluster?.discordCategoryId) {
+      category = guild.channels.cache.get(cluster.discordCategoryId)
+        || await guild.channels.fetch(cluster.discordCategoryId).catch(() => null);
+    }
     if (category && category.type !== ChannelType.GuildCategory) category = null;
-    if (!category && optionData.discordCategoryId) category = guild.channels.cache.get(optionData.discordCategoryId);
+    if (!category && optionData.discordCategoryId) {
+      category = guild.channels.cache.get(optionData.discordCategoryId)
+        || await guild.channels.fetch(optionData.discordCategoryId).catch(() => null);
+    }
     if (category && category.type !== ChannelType.GuildCategory) category = null;
     if (!category) {
       const categoryName = cluster
         ? `${cluster.emoji || '🗺️'} TICKET ${cluster.name.toUpperCase()}`
         : `${optionData.emoji || '🗺️'} ${optionData.name.toUpperCase()}`;
-      category = await getOrCreateCategory(guild, categoryName);
+      category = await getOrCreateCategory(guild, categoryName, cluster);
     }
 
     const ticketPayload = {
@@ -93,11 +324,19 @@ export async function createTicket(interaction, type, optionId, formData = null,
       type,
       clusterKey: cluster?.key || null,
       optionId: optionId || null,
-      formData: formData || null,
+      formData: sanitizedFormData || null,
       priority: ['normal', 'high', 'urgent'].includes(ticketOptions.priority) ? ticketOptions.priority : 'normal',
     };
 
-    const ticketApiResp = await apiCreateTicket(ticketPayload);
+    // Chạy song song: gọi API tạo ticket VÀ lấy danh sách staff từ API
+    const [ticketApiResp, dbStaff] = await Promise.all([
+      apiCreateTicket(ticketPayload),
+      getStaff().catch((e) => {
+        logger.error('Lỗi khi lấy danh sách staff từ API:', e.message);
+        return [];
+      }),
+    ]);
+
     if (!ticketApiResp?.success) {
       // API thường ném error nhưng phòng case unexpected
       throw new Error(ticketApiResp?.message || 'API tạo ticket lỗi');
@@ -106,7 +345,13 @@ export async function createTicket(interaction, type, optionId, formData = null,
     const { ticketNum, id: ticketId } = ticketData;
     createdTicketId = ticketId;
 
-    const channelName = `ticket-${String(ticketNum).padStart(4, '0')}`;
+    const prefix = getTicketChannelPrefix(cluster, optionData);
+    const initialPriority = ['normal', 'high', 'urgent'].includes(ticketOptions.priority) ? ticketOptions.priority : 'normal';
+    const channelName = buildTicketChannelName({
+      priority: initialPriority,
+      prefix,
+      ticketNum,
+    });
 
     const permissionOverwrites = [
       { id: guild.roles.everyone, deny: [PermissionFlagsBits.ViewChannel] },
@@ -121,16 +366,10 @@ export async function createTicket(interaction, type, optionId, formData = null,
       },
     ];
 
-    // Lấy danh sách staff từ database để cấp quyền xem kênh cá nhân
-    let dbStaff = [];
-    try {
-      dbStaff = await getStaff();
-    } catch (e) {
-      logger.error('Lỗi khi lấy danh sách staff từ API:', e.message);
-    }
-
-    // Lọc danh sách staff có quyền xem option này dựa trên allowedOptions
-    const eligibleStaff = dbStaff.filter((staff) => canReceiveTicketChannelAccess(staff, optionId));
+    // DB option scope là authority cho staff đã đăng ký trong dashboard.
+    // Staff bị scope khỏi option nhận member-level ViewChannel deny để role-level
+    // overwrite không thể vô tình bypass REST/Socket RBAC.
+    const { eligible: eligibleStaff, denied: deniedStaff } = splitTicketStaffAccess(dbStaff, optionId, { creatorId: user.id });
 
     // Quyết định role pings/view cho staff (ưu tiên allowedStaffRoles của Option, fallback về global staffRoleId)
     const roleSet = new Set();
@@ -145,10 +384,15 @@ export async function createTicket(interaction, type, optionId, formData = null,
       ...allowedRoles,
     ])].filter((roleId) => /^\d{15,25}$/.test(String(roleId).trim())).slice(0, 1);
 
+    const MOD_ROLE_ID = '1581972253514670130';
+    const hasModRoleInGuild = Boolean(guild?.roles?.cache?.has?.(MOD_ROLE_ID));
+    const ticketAccessRoles = hasModRoleInGuild
+      ? [...new Set([...allowedRoles, MOD_ROLE_ID])]
+      : allowedRoles;
+
     // Add role permission overwrites
-    for (const roleId of allowedRoles) {
-      permissionOverwrites.push({
-        id: roleId,
+    for (const roleId of ticketAccessRoles) {
+      permissionOverwrites.push(ticketRoleOverwrite(roleId, {
         allow: [
           PermissionFlagsBits.ViewChannel,
           PermissionFlagsBits.SendMessages,
@@ -156,13 +400,13 @@ export async function createTicket(interaction, type, optionId, formData = null,
           PermissionFlagsBits.AttachFiles,
           PermissionFlagsBits.ManageMessages,
         ],
-      });
+      }));
     }
 
-    // Add individual staff permission overwrites
+    // Add individual staff permission overwrites. Creator đã có overwrite riêng ở trên.
     for (const staff of eligibleStaff) {
-      permissionOverwrites.push({
-        id: staff.discordId,
+      if (String(staff.discordId) === String(user.id)) continue;
+      permissionOverwrites.push(ticketMemberOverwrite(staff.discordId, {
         allow: [
           PermissionFlagsBits.ViewChannel,
           PermissionFlagsBits.SendMessages,
@@ -170,7 +414,15 @@ export async function createTicket(interaction, type, optionId, formData = null,
           PermissionFlagsBits.AttachFiles,
           PermissionFlagsBits.ManageMessages,
         ],
-      });
+      }));
+    }
+
+    // Discord resolves member overwrites after role overwrites. Explicitly deny
+    // scoped-out DB staff so a broad Support role cannot leak another queue.
+    for (const staff of deniedStaff) {
+      permissionOverwrites.push(ticketMemberOverwrite(staff.discordId, {
+        deny: [PermissionFlagsBits.ViewChannel],
+      }));
     }
 
     const channel = await guild.channels.create({
@@ -183,8 +435,6 @@ export async function createTicket(interaction, type, optionId, formData = null,
 
     createdChannel = channel;
     logger.ticket('TẠO CHANNEL', ticketNum, `→ #${channelName}`);
-
-    await updateTicketChannel(ticketId, channel.id);
 
     // Đẩy ngay vào cache (tránh GET lại sau vài giây)
     setTicket(channel.id, {
@@ -219,40 +469,71 @@ export async function createTicket(interaction, type, optionId, formData = null,
       cluster: cluster || null,
       formData: formData || ticketData.formData || '{}',
     };
-    const panelMessage = await channel.send(buildTicketPanelPayload({
-      ticket: panelTicket,
-      config: cfg,
-      option: optionData,
-      creator: user,
-      formData,
-      clusters,
-      cluster,
-      pingRoleIds: panelPingRoleIds,
-    }));
-    await panelMessage.pin().catch(() => {});
-    await updateTicketWorkflow(channel.id, { panelMessageId: panelMessage.id, workflowStatus: 'waiting_staff' });
 
-    // Chế độ compact giữ ticket gọn: không phát nhiều welcome/auto-message rời rạc.
-    if (optionData && cfg.ticketCompactMode === false) {
-      if (optionData.welcomeMessage) await channel.send(optionData.welcomeMessage);
-      const autoMessages = JSON.parse(optionData.autoMessages || '[]');
-      for (const msg of autoMessages) {
-        if (msg.content && msg.delay >= 0) {
-          setTimeout(() => channel.send(msg.content).catch(() => {}), msg.delay * 1000);
-        }
-      }
-    }
+    // Chạy song song: cập nhật channelId lên DB và gửi tin nhắn Panel vào channel
+    const [, panelMessage] = await Promise.all([
+      updateTicketChannel(ticketId, channel.id),
+      channel.send(buildTicketPanelPayload({
+        ticket: panelTicket,
+        config: cfg,
+        option: optionData,
+        creator: user,
+        formData,
+        clusters,
+        cluster,
+        pingRoleIds: panelPingRoleIds,
+      })),
+    ]);
 
+    // Phản hồi NGAY LẬP TỨC cho người chơi kèm nút Link trực tiếp vào channel
     try {
-      const replyContent = `✅ Ticket${cluster ? ` **${cluster.emoji || '🗺️'} ${cluster.name}**` : ''} đã được tạo! Vào ${channel} để xem.`;
+      const channelUrl = `https://discord.com/channels/${guild.id}/${channel.id}`;
+      const replyContent = `✅ Ticket **#${String(ticketNum).padStart(4, '0')}** đã sẵn sàng${cluster ? ` · **${cluster.name}**` : ''}.`;
+
+      const linkButton = new ButtonBuilder()
+        .setLabel('Mở ticket')
+        .setEmoji('🎫')
+        .setStyle(ButtonStyle.Link)
+        .setURL(channelUrl);
+
+      const actionRow = new ActionRowBuilder().addComponents(linkButton);
+
+      const responsePayload = {
+        content: `${replyContent}\nGửi mô tả và ảnh/video tại ${channel}.`,
+        components: [actionRow],
+      };
+
       if (interaction.deferred) {
-        await interaction.editReply({ content: replyContent, components: [], embeds: [] });
+        await interaction.editReply({ ...responsePayload, embeds: [] });
       } else {
-        await interaction.reply({ content: replyContent, flags: MessageFlags.Ephemeral });
+        await interaction.reply({ ...responsePayload, flags: MessageFlags.Ephemeral });
       }
     } catch (replyError) {
       logger.warn('Không thể reply user:', replyError.message);
     }
+
+    // Các tác vụ nền chạy ngầm (non-blocking) để không làm bot "thinking..." lâu
+    (async () => {
+      try {
+        await Promise.allSettled([
+          panelMessage.pin(),
+          updateTicketWorkflow(channel.id, { panelMessageId: panelMessage.id, workflowStatus: 'waiting_staff' }),
+          (async () => {
+            if (optionData && cfg.ticketCompactMode === false) {
+              if (optionData.welcomeMessage) await channel.send(optionData.welcomeMessage);
+              const autoMessages = JSON.parse(optionData.autoMessages || '[]');
+              for (const msg of autoMessages) {
+                if (msg.content && msg.delay >= 0) {
+                  setTimeout(() => channel.send(msg.content).catch(() => {}), msg.delay * 1000);
+                }
+              }
+            }
+          })(),
+        ]);
+      } catch (bgError) {
+        logger.warn('Lỗi tác vụ nền ticket:', bgError.message);
+      }
+    })();
 
     return { channel, ticketNum, ticketId };
   } catch (error) {
@@ -356,10 +637,13 @@ async function sendTicketEmbed(channel, { ticketNum, creator, optionData, global
 /**
  * Đổi tên channel sau khi claim
  */
-export async function renameTicketChannel(channel, claimerName, ticketNum) {
+export async function renameTicketChannel(channel, claimerName, ticketNum, priority = 'normal') {
   try {
-    const safeName = claimerName.toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
-    const newName = `${safeName}-${ticketNum}`;
+    const newName = buildTicketChannelName({
+      priority,
+      claimerName,
+      ticketNum,
+    });
     await channel.setName(newName);
     return newName;
   } catch (error) {

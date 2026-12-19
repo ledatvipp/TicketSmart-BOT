@@ -7,14 +7,18 @@
 import { getConfig, appendMessage } from '../utils/api.js';
 import { lookupTicket } from '../utils/ticketCache.js';
 import logger from '../utils/logger.js';
-import { handleSmartMessage } from '../handlers/smartMessageHandler.js';
+import { queueAiSupportMessage } from '../handlers/ai-support-handler.js';
+import { observeModerationMessage } from '../../moderation/observer.js';
+import { handleChatWatchdog } from '../handlers/chatWatchdogHandler.js';
 import { handleTicketSmartMessage } from '../handlers/ticketSmartHandler.js';
+import { handleServerIpMessage } from '../handlers/serverIpHandler.js';
 import { PermissionFlagsBits } from 'discord.js';
-import { awardChatMessage, prepareChatLevelRuntimeConfig } from '../../services/chatLevelService.js';
+import { awardChatMessage } from '../../services/chatLevelService.js';
 import * as levelCommand from '../commands/level.js';
 import * as rankCommand from '../commands/rank.js';
 import * as leaderboardCommand from '../commands/leaderboard.js';
 import { levelUpCardMeta, levelUpEmbed, sendLevelPayload, withRankCard } from '../ui/level-presentation.js';
+import { claimChatGameAnswer } from '../../services/chatGameService.js';
 
 function collectMessageMedia(message) {
   const attachments = [...message.attachments.values()].map((a) => ({
@@ -45,24 +49,15 @@ function collectMessageMedia(message) {
 
 export const name = 'messageCreate';
 export const once = false;
-const preparedLevelConfigs = new WeakMap();
-
-function runtimeLevelConfig(config) {
-  if (!config || typeof config !== 'object') return prepareChatLevelRuntimeConfig(config);
-  const cached = preparedLevelConfigs.get(config);
-  if (cached) return cached;
-  const prepared = prepareChatLevelRuntimeConfig(config);
-  preparedLevelConfigs.set(config, prepared);
-  return prepared;
-}
 
 async function handleLevelPrefixCommand(message) {
-  const [name, rawLimit] = String(message.content || '').trim().slice(1).split(/\s+/, 2);
+  const [name, arg1, arg2] = String(message.content || '').trim().slice(1).split(/\s+/, 3);
   if (name === 'level') { await levelCommand.executePrefix(message); return true; }
   if (name === 'rank') { await rankCommand.executePrefix(message); return true; }
   if (name === 'leaderboard') {
-    const parsed = Number.parseInt(rawLimit, 10);
-    await leaderboardCommand.executePrefix(message, Number.isFinite(parsed) ? parsed : 10);
+    const parsed = Number.parseInt(arg1, 10);
+    const period = [arg1, arg2].some((v) => /^(week|tuan|tuần)$/i.test(String(v || ''))) ? 'week' : 'all';
+    await leaderboardCommand.executePrefix(message, Number.isFinite(parsed) ? parsed : 10, period);
     return true;
   }
   return false;
@@ -85,6 +80,8 @@ async function syncHighestLevelRole(message, config, profile) {
   }
 }
 
+const LEVEL_UP_AUTO_DELETE_MS = 32_000; // Tự động thu hồi thông báo Level Up sau 32s (30–35s) để gọn kênh chat
+
 async function announceLevelUp(message, config, result) {
   if (!config.announcementEnabled || !result.crossedLevels.length) return;
   const channelId = config.announcementChannelId || message.channelId;
@@ -97,9 +94,37 @@ async function announceLevelUp(message, config, result) {
     const payload = await withRankCard(embed, message.author, result.profile, {
       config: { ...config, imageEnabled }, guildName: message.guild.name, levelUp: true, levelUpMeta: levelUpCardMeta(result),
     });
-    await sendLevelPayload((body) => channel.send(body), payload);
+    const sentMsg = await sendLevelPayload((body) => channel.send(body), payload);
+    const isDedicatedAnnounceChannel = Boolean(config.announcementChannelId && channelId === config.announcementChannelId);
+    if (!isDedicatedAnnounceChannel && sentMsg && typeof sentMsg.delete === 'function') {
+      const timer = setTimeout(() => {
+        sentMsg.delete().catch(() => {});
+      }, LEVEL_UP_AUTO_DELETE_MS);
+      if (typeof timer.unref === 'function') timer.unref();
+    }
   } catch (error) {
     logger.warn(`Không thể gửi thông báo level-up: ${error.message}`);
+  }
+}
+
+const MAX_XP_COOLDOWN_CACHE = 2000;
+const userXpCooldownMap = new Map(); // key: `${guildId}:${userId}` -> nextEligibleAtMs
+
+function isUserOnFastXpCooldown(guildId, userId, nowMs) {
+  const key = `${guildId}:${userId}`;
+  const until = userXpCooldownMap.get(key);
+  if (until && until > nowMs) return true;
+  if (until) userXpCooldownMap.delete(key);
+  return false;
+}
+
+function setUserFastXpCooldown(guildId, userId, cooldownSeconds, nowMs) {
+  if (!cooldownSeconds || cooldownSeconds <= 0) return;
+  const key = `${guildId}:${userId}`;
+  userXpCooldownMap.delete(key);
+  userXpCooldownMap.set(key, nowMs + cooldownSeconds * 1000);
+  while (userXpCooldownMap.size > MAX_XP_COOLDOWN_CACHE) {
+    userXpCooldownMap.delete(userXpCooldownMap.keys().next().value);
   }
 }
 
@@ -107,19 +132,34 @@ export async function processChatLevelMessage(message, config, {
   award = awardChatMessage, syncRoles = syncHighestLevelRole, announce = announceLevelUp,
 } = {}) {
   if (message.author?.bot || !config?.enabled) return;
+  const isDefaultRuntime = award === awardChatMessage && process.env.NODE_ENV !== 'test';
+  const nowMs = Date.now();
+  if (isDefaultRuntime) {
+    const rawContent = String(message.content || '').trim();
+    if (!rawContent || rawContent.startsWith('!')) return;
+    if (Array.isArray(config.allowedChannelIds) && config.allowedChannelIds.length > 0 && !config.allowedChannelIds.includes(String(message.channelId))) {
+      return;
+    }
+    if (rawContent.length < (Number(config.minContentLength) || 10)) return;
+    if (isUserOnFastXpCooldown(message.guild.id, message.author.id, nowMs)) return;
+  }
   try {
-    const preparedConfig = runtimeLevelConfig(config);
     const result = await award({
       guildId: message.guild.id, userId: message.author.id, messageId: message.id,
       channelId: message.channelId, content: message.content,
-      memberRoleIds: [...(message.member?.roles?.cache?.keys?.() || [])], config: preparedConfig,
+      memberRoleIds: [...(message.member?.roles?.cache?.keys?.() || [])],
+      isReply: Boolean(message.reference?.messageId),
+      config,
     });
+    if (isDefaultRuntime && (result?.awarded || result?.reason === 'cooldown')) {
+      setUserFastXpCooldown(message.guild.id, message.author.id, Number(config.cooldownSeconds) || 60, nowMs);
+    }
     if (result.awarded && result.crossedLevels.length) {
       // Discord side effects happen only after the durable XP/reward transaction.
       // One side-effect failure must not suppress the other or ticket logging.
       await Promise.allSettled([
-        Promise.resolve().then(() => syncRoles(message, preparedConfig, result.profile)),
-        Promise.resolve().then(() => announce(message, preparedConfig, result)),
+        Promise.resolve().then(() => syncRoles(message, config, result.profile)),
+        Promise.resolve().then(() => announce(message, config, result)),
       ]);
     }
   } catch (error) {
@@ -127,13 +167,81 @@ export async function processChatLevelMessage(message, config, {
   }
 }
 
+async function processChatGameAnswer(message, config) {
+  if (message.author?.bot || !config?.chatGames?.enabled) return null;
+  if (process.env.GUILD_ID && message.guild?.id !== process.env.GUILD_ID) return null;
+  const text = String(message.content || '').trim();
+  if (!text || text.length > 64 || text.startsWith('!')) return null;
+  const configuredChannelId = config.chatGames.channelId;
+  const isAllowedChannel = configuredChannelId
+    ? message.channelId === configuredChannelId
+    : message.channel?.name === config.chatGames.fallbackChannelName;
+  if (!isAllowedChannel) return null;
+  try {
+    const result = await claimChatGameAnswer({
+      guildId: message.guild.id,
+      channelId: message.channelId,
+      userId: message.author.id,
+      messageId: message.id,
+      content: message.content,
+      messageCreatedAt: message.createdAt,
+      memberRoleIds: [...(message.member?.roles?.cache?.keys?.() || [])],
+      config,
+    });
+    if (result?.won && result.reward?.crossedLevels?.length) {
+      await Promise.allSettled([
+        syncHighestLevelRole(message, config, result.reward.profile),
+        announceLevelUp(message, config, result.reward),
+      ]);
+    }
+    return result;
+  } catch (error) {
+    logger.warn('ChatGames answer tạm lỗi:', error.message);
+    return null;
+  }
+}
+
 export async function execute(message) {
-  // Bỏ qua DM
-  if (!message.guild) return;
+  // Bỏ qua DM & tin nhắn hệ thống
+  if (!message.guild || message.system) return;
+
+  const isTicketChannelName = Boolean(message.channel?.name && /-\d{4}$/.test(message.channel.name));
+
+  // Fast-path: Tin nhắn từ Bot hoặc Webhook không bao giờ cần chạy Watchdog, AI, FAQ, hay Level Chat.
+  // Nếu không nằm trong kênh Ticket thì thoát ngay lập tức (0ms CPU/DB overhead).
+  if (message.author?.bot || message.webhookId) {
+    if (!isTicketChannelName) return;
+    try {
+      const ticket = await lookupTicket(message.channelId);
+      if (!ticket || ticket.status === 'closed') return;
+      await appendMessage(message.channelId, {
+        discordMessageId: message.id,
+        authorId: message.author?.id,
+        authorName: message.author?.displayName || message.author?.username || 'Bot',
+        authorAvatar: message.author?.displayAvatarURL?.() || null,
+        isBot: true,
+        content: message.content || '',
+        attachments: collectMessageMedia(message),
+        timestamp: message.createdAt,
+      });
+    } catch {}
+    return;
+  }
 
   try {
-    const config = await getConfig();
+    const config = await getConfig().catch(() => ({}));
     const cfg = config?.data || config || {};
+    try {
+      const blockedByWatchdog = await handleChatWatchdog(message, cfg);
+      if (blockedByWatchdog) return;
+    } catch (error) {
+      logger.warn('Watchdog kiểm duyệt tạm lỗi:', error.message);
+    }
+    try { queueAiSupportMessage(message, cfg); }
+    catch (error) { logger.warn('Không nhận được tác vụ AI hỗ trợ:', error.message); }
+    handleServerIpMessage(message, cfg).catch((error) => logger.warn('Server IP tạm lỗi:', error.message));
+    try { observeModerationMessage(message, cfg); }
+    catch (error) { logger.warn('Không nhận được tác vụ kiểm duyệt:', error.message); }
 
     if (!message.author?.bot && String(message.content || '').trim().startsWith('!')) {
       if (await handleLevelPrefixCommand(message)) return;
@@ -152,13 +260,14 @@ export async function execute(message) {
       return;
     }
 
-    // ─── 2. Chat XP and durable Minecraft rewards ───────────────────────────
+    // ─── 2. ChatGames: nhận đáp án trước các tác vụ nặng ────────────────────
+    await processChatGameAnswer(message, cfg.chatLevelConfig);
+
+    // ─── 3. Chat XP and durable Minecraft rewards ───────────────────────────
     await processChatLevelMessage(message, cfg.chatLevelConfig);
 
     // ─── 3. Realtime message logger ──────────────────────────────────────────
     // ─── 3. Smart Assistant (chỉ ở channel đã cấu hình hoặc khi mention bot) ──
-    try { await handleSmartMessage(message, cfg); }
-    catch (error) { logger.warn('Smart Assistant tạm lỗi; vẫn lưu ticket:', error?.message || 'Unknown error'); }
 
     // ─── 3. Realtime message logger ──────────────────────────────────────────
     // Tối ưu: Chỉ kiểm tra nếu tên kênh có dạng ticket (kết thúc bằng 4 chữ số, vd: ticket-0001 hoặc staff-0001)
@@ -177,6 +286,7 @@ export async function execute(message) {
       authorName: message.author?.displayName || message.author?.username || 'Unknown',
       authorAvatar: message.author?.displayAvatarURL?.() || null,
       isBot: message.author?.bot || false,
+      isStaff: !message.author?.bot && message.author?.id !== ticket.creatorId,
       content: message.content || '',
       attachments: collectMessageMedia(message),
       timestamp: message.createdAt,

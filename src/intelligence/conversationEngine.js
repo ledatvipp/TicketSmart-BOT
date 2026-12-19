@@ -2,6 +2,7 @@ import { INTENT_MAP } from './intentCatalog.js';
 import { compactText, normalizeText, tokenize } from './text.js';
 
 export function conversationHistory(conversation, maxMessages = 6) {
+  if (conversation?.expiresAt && new Date(conversation.expiresAt).getTime() <= Date.now()) return [];
   const messages = Array.isArray(conversation?.messages) ? conversation.messages : [];
   return messages.slice(-Math.max(2, Math.min(12, Number(maxMessages) || 6))).map((item) => ({
     role: item.role === 'assistant' ? 'assistant' : 'user',

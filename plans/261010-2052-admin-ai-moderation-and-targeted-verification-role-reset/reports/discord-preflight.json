@@ -1,0 +1,66 @@
+{
+  "guildId": "1390328557040828569",
+  "operatorIsOwner": true,
+  "target": {
+    "id": "1543196526946291783",
+    "managed": false,
+    "position": 13
+  },
+  "botHighest": 44,
+  "channels": [
+    {
+      "id": "1509925929722445864",
+      "exists": true,
+      "type": 0,
+      "botCanRead": true,
+      "botCanSend": true,
+      "botCanDelete": true,
+      "everyoneCanRead": false
+    },
+    {
+      "id": "1412018905399951431",
+      "exists": true,
+      "type": 0,
+      "botCanRead": true,
+      "botCanSend": true,
+      "botCanDelete": true,
+      "everyoneCanRead": false
+    },
+    {
+      "id": "1480113802761732187",
+      "exists": true,
+      "type": 0,
+      "botCanRead": true,
+      "botCanSend": true,
+      "botCanDelete": true,
+      "everyoneCanRead": false
+    },
+    {
+      "id": "1493617706010935457",
+      "exists": true,
+      "type": 0,
+      "botCanRead": true,
+      "botCanSend": true,
+      "botCanDelete": true,
+      "everyoneCanRead": false
+    },
+    {
+      "id": "1500489563477639208",
+      "exists": true,
+      "type": 0,
+      "botCanRead": true,
+      "botCanSend": true,
+      "botCanDelete": true,
+      "everyoneCanRead": false
+    },
+    {
+      "id": "1502994644450152551",
+      "exists": true,
+      "type": 0,
+      "botCanRead": true,
+      "botCanSend": true,
+      "botCanDelete": true,
+      "everyoneCanRead": false
+    }
+  ]
+}

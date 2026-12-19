@@ -1,0 +1,49 @@
+{
+  "observedAt": "2026-10-10T23:42:59.814Z",
+  "guildId": "1390328557040828569",
+  "channelId": "1558625482889756783",
+  "ticketId": "cmv31fpan0002iiojd06vwxgf",
+  "ticketNum": 768,
+  "panelMessageId": "1558625488098959445",
+  "draftId": "cmv31gnzx000aiiojdp417kjw",
+  "discordMessageId": "1558625918900240395",
+  "draftStatus": "SENT",
+  "outbox": {
+    "status": "delivered",
+    "attempts": 1
+  },
+  "panelLabels": [
+    "Gọi staff",
+    "Đóng"
+  ],
+  "duplicateApprovalHttpStatus": 409,
+  "matchingReplies": 1,
+  "noMentions": true,
+  "cookieRefreshLogoutVerified": true,
+  "oauthInvalidStateRejected": true,
+  "metadata": {
+    "usage": {
+      "inputTokens": 927,
+      "outputTokens": 203,
+      "totalTokens": 1130,
+      "reasoningTokens": 0
+    },
+    "modelUsed": "anthropic/claude-haiku-5.5",
+    "requestedModel": "anthropic/claude-haiku-5.5",
+    "cacheHit": false,
+    "inputBytes": 1785,
+    "outputTokenLimit": 900,
+    "sourceLink": "/tickets/cmv31fpan0002iiojd06vwxgf",
+    "elapsedMs": 3567,
+    "dataScope": {
+      "guildId": "1390328557040828569",
+      "kind": "ticket-reply",
+      "targetId": "cmv31fpan0002iiojd06vwxgf",
+      "limited": true
+    }
+  },
+  "scope": "Isolated private operational ticket; real provider, API, normal bot worker and Discord read-back. Not an end-to-end browser OAuth proof.",
+  "testTicketClosed": true,
+  "ownedTestChannelRemoved": true,
+  "auditAndTranscriptRetained": true
+}

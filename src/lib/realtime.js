@@ -3,6 +3,7 @@ import { Server } from 'socket.io';
 import { prisma } from './db.js';
 import { authenticateAccessToken } from '../api/middleware/auth.js';
 import { canViewInternal, findAccessibleTicket, hasPermission, permissionsForStaff } from '../api/security/policy.js';
+import { publicTicketPayload } from '../api/security/policyCore.js';
 
 let io = null;
 
@@ -20,25 +21,81 @@ function joinPermissionRooms(socket) {
   }
 }
 
-export function attachSocket(httpServer, { corsOrigins = [] } = {}) {
+const SOCKET_AUTH_WINDOW_MS = 5 * 60_000;
+const SOCKET_AUTH_MAX_FAILURES = 30;
+const SOCKET_MAX_CONNECTIONS_PER_IP = Math.max(1, Number(process.env.SOCKET_MAX_CONNECTIONS_PER_IP) || 20);
+
+function normalizeOrigin(origin) {
+  return String(origin || '').trim().replace(/\/$/, '');
+}
+
+export function attachSocket(httpServer, { corsOrigins = [], resolveIp, onSecurityEvent } = {}) {
+  const allowedOrigins = new Set(corsOrigins.map(normalizeOrigin).filter(Boolean));
+  const allowAnyOrigin = allowedOrigins.has('*');
+  const ipOf = (source) => (typeof resolveIp === 'function' ? resolveIp(source) : source?.socket?.remoteAddress) || 'unknown';
+  const authFailures = new Map(); // ip -> { count, resetAt }
+  const connectionsByIp = new Map(); // ip -> số socket đang mở
+  const report = (event) => { try { onSecurityEvent?.(event); } catch { /* sự kiện bảo mật không được làm hỏng realtime */ } };
+
   io = new Server(httpServer, {
     cors: { origin: corsOrigins, credentials: true },
     path: '/socket.io',
     maxHttpBufferSize: 64 * 1024,
+    connectTimeout: 10_000,
     transports: ['websocket', 'polling'],
+    // CORS không áp dụng cho WebSocket upgrade, nên phải tự kiểm tra Origin để chặn Cross-Site WebSocket Hijacking.
+    allowRequest(req, callback) {
+      const origin = normalizeOrigin(req.headers.origin);
+      if (origin && !allowAnyOrigin && !allowedOrigins.has(origin)) {
+        report({ type: 'socket.origin_blocked', ip: ipOf(req), metadata: { origin } });
+        return callback('Origin không được phép', false);
+      }
+      callback(null, true);
+    },
   });
 
   io.use(async (socket, next) => {
+    const ip = ipOf(socket.request);
+    const now = Date.now();
+    const failures = authFailures.get(ip);
+    if (failures && failures.resetAt <= now) authFailures.delete(ip);
+    if ((authFailures.get(ip)?.count || 0) >= SOCKET_AUTH_MAX_FAILURES) return next(new Error('Too many attempts'));
+
+    const fail = (message, reason) => {
+      const current = authFailures.get(ip) || { count: 0, resetAt: now + SOCKET_AUTH_WINDOW_MS };
+      current.count += 1;
+      authFailures.set(ip, current);
+      report({ type: 'socket.denied', ip, metadata: { reason } });
+      next(new Error(message));
+    };
+
     try {
       const token = socket.handshake.auth?.token;
-      if (!token) return next(new Error('Missing access token'));
+      if (!token) return fail('Missing access token', 'missing_token');
       socket.user = await authenticateAccessToken(token);
-      if (!hasPermission(socket.user, 'ticket.view')) return next(new Error('Forbidden'));
+      if (!hasPermission(socket.user, 'ticket.view')) return fail('Forbidden', 'forbidden');
+      if ((connectionsByIp.get(ip) || 0) >= SOCKET_MAX_CONNECTIONS_PER_IP) return next(new Error('Too many connections'));
+      connectionsByIp.set(ip, (connectionsByIp.get(ip) || 0) + 1);
+      socket.once('disconnect', () => {
+        const remaining = (connectionsByIp.get(ip) || 1) - 1;
+        if (remaining <= 0) connectionsByIp.delete(ip); else connectionsByIp.set(ip, remaining);
+      });
       next();
     } catch (error) {
-      next(new Error(error?.name === 'TokenExpiredError' ? 'Token expired' : 'Unauthorized'));
+      const expired = error?.name === 'TokenExpiredError';
+      if (expired) return next(new Error('Token expired'));
+      fail('Unauthorized', 'invalid_token');
     }
   });
+
+  // Dọn bộ đếm lỗi hết hạn để Map không phình vô hạn khi bị quét từ nhiều IP.
+  const sweeper = setInterval(() => {
+    const now = Date.now();
+    for (const [ip, state] of authFailures) if (state.resetAt <= now) authFailures.delete(ip);
+  }, SOCKET_AUTH_WINDOW_MS);
+  sweeper.unref?.();
+  httpServer.once('close', () => clearInterval(sweeper));
+
 
   io.on('connection', (socket) => {
     joinPermissionRooms(socket);
@@ -94,11 +151,13 @@ function emitScopedTicketEvent(event, payload, { ticketId, optionId, internal = 
   if (!io) return;
   if (ticketId) {
     const specificName = event.match(/^ticket:[^:]+:(.+)$/)?.[1] || event;
-    io.to(internal ? `ticket:${ticketId}:internal` : `ticket:${ticketId}`).emit(specificName, payload);
+    io.to(internal ? `ticket:${ticketId}:internal` : `ticket:${ticketId}`).emit(specificName, internal ? payload : publicTicketPayload(payload));
+    const fields = payload?.ticket || payload || {};
+    if (!internal && (Object.hasOwn(fields, 'aiSummary') || Object.hasOwn(fields, 'note'))) io.to(`ticket:${ticketId}:internal`).emit(specificName, payload);
   }
   if (internal) return;
-  io.to('tickets:all').emit(event, payload);
-  io.to(optionId ? `option:${optionId}` : 'option:none').emit(event, payload);
+  io.to('tickets:all').emit(event, publicTicketPayload(payload));
+  io.to(optionId ? `option:${optionId}` : 'option:none').emit(event, publicTicketPayload(payload));
 }
 
 /**
@@ -121,7 +180,7 @@ export function emit(event, payload) {
     const ticketId = String(payload?.id || payload?.ticketId || '');
     if (!ticketId) return;
     resolveTicketRouting(ticketId, payload)
-      .then((route) => emitScopedTicketEvent(event, payload, route))
+      .then((route) => emitScopedTicketEvent(event, payload, { ...route, internal: Boolean(payload?.isInternal) }))
       .catch((error) => console.warn('[SOCKET ROUTE]', error.message));
     return;
   }
@@ -134,9 +193,19 @@ export function emit(event, payload) {
     ['smartlearn:', 'perm:smartlearn.view'],
     ['staff:', 'role:ADMIN'],
     ['config:', 'role:ADMIN'],
+    ['security:', 'role:ADMIN'],
+    ['system:', 'role:ADMIN'],
   ];
   const target = roomByPrefix.find(([prefix]) => event.startsWith(prefix))?.[1] || 'authenticated';
   io.to(target).emit(event, payload);
+}
+
+/** Gửi event tới hợp của nhiều room; mỗi socket chỉ nhận một lần dù thuộc nhiều room. */
+export function emitToRooms(rooms, event, payload) {
+  if (!io || !Array.isArray(rooms) || rooms.length === 0) return;
+  let target = io;
+  for (const room of rooms) target = target.to(room);
+  target.emit(event, payload);
 }
 
 export function disconnectStaff(discordId, reason = 'permissions_changed') {

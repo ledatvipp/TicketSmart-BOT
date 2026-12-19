@@ -102,7 +102,7 @@ async function normalizeOptionData(body, { creating = false, currentId = null } 
   for (const key of ['isActive', 'customEmbedEnabled']) if (body[key] !== undefined) data[key] = cleanBoolean(body[key]);
   const integerFields = {
     sortOrder: [-100000, 100000], autoCloseHours: [0, 8760], autoEscalateMinutes: [0, 43200],
-    slaResponseMinutes: [0, 43200], maxOpenPerUser: [0, 2],
+    slaResponseMinutes: [0, 43200], slaResolutionMinutes: [0, 86400], maxOpenPerUser: [0, 2],
   };
   for (const [key, [min, max]] of Object.entries(integerFields)) {
     if (body[key] !== undefined) data[key] = body[key] === null ? null : cleanInteger(body[key], { min, max });

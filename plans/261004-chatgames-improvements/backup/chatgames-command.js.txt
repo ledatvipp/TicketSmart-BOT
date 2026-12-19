@@ -1,0 +1,101 @@
+import { EmbedBuilder, MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
+import { getChatGameLeaderboard, getChatGameProfile, getConfig, updateChatGamesConfig } from '../utils/api.js';
+import { categoryMeta } from '../../services/chatGameService.js';
+import { quietMentions } from '../ui/level-presentation.js';
+
+const format = new Intl.NumberFormat('vi-VN');
+const podium = ['🥇', '🥈', '🥉'];
+
+export const data = new SlashCommandBuilder()
+  .setName('chatgames')
+  .setDescription('ChatGames — trả lời nhanh nhận EXP')
+  .addSubcommand((subcommand) => subcommand
+    .setName('leaderboard')
+    .setDescription('Xem bảng xếp hạng trả lời nhanh')
+    .addIntegerOption((option) => option.setName('limit').setDescription('Số hạng (1-20)').setMinValue(1).setMaxValue(20)))
+  .addSubcommand((subcommand) => subcommand.setName('me').setDescription('Xem thành tích ChatGames của bạn'))
+  .addSubcommand((subcommand) => subcommand
+    .setName('config')
+    .setDescription('Quản lý ChatGames (admin)')
+    .addBooleanOption((option) => option.setName('enabled').setDescription('Bật hoặc tắt ChatGames'))
+    .addIntegerOption((option) => option.setName('min-minutes').setDescription('Khoảng chờ tối thiểu (phút)').setMinValue(1).setMaxValue(1440))
+    .addIntegerOption((option) => option.setName('max-minutes').setDescription('Khoảng chờ tối đa (phút)').setMinValue(1).setMaxValue(1440))
+    .addIntegerOption((option) => option.setName('answer-seconds').setDescription('Thời gian trả lời (giây)').setMinValue(10).setMaxValue(600))
+    .addIntegerOption((option) => option.setName('bonus-min').setDescription('EXP thưởng tối thiểu').setMinValue(1).setMaxValue(1000))
+    .addIntegerOption((option) => option.setName('bonus-max').setDescription('EXP thưởng tối đa').setMinValue(1).setMaxValue(1000))
+    .addChannelOption((option) => option.setName('channel').setDescription('Kênh chơi (mặc định #chat-chung)').addChannelTypes(0)));
+
+function canManage(interaction, config) {
+  return interaction.member?.permissions?.has(PermissionFlagsBits.Administrator)
+    || (config.adminRoleIds || []).some((roleId) => interaction.member?.roles?.cache?.has(roleId));
+}
+
+function formatMs(ms) {
+  return Number.isFinite(ms) ? `${format.format(ms)} ms` : '—';
+}
+
+export function leaderboardEmbed(rows) {
+  const lines = rows.map((row, index) => {
+    const badge = podium[index] || `**#${format.format(row.position || index + 1)}**`;
+    const average = row.averageResponseMs == null ? '—' : formatMs(row.averageResponseMs);
+    return `${badge} <@${row.userId}>  •  **${format.format(row.wins)} lần thắng**\n↳ ⚡ Nhanh nhất: **${formatMs(row.fastestResponseMs)}** · TB: **${average}**`;
+  });
+  return new EmbedBuilder()
+    .setColor(0xFEE75C)
+    .setAuthor({ name: 'CHATGAMES • Bảng xếp hạng tốc độ' })
+    .setTitle('🏆 Ai nhanh nhất?')
+    .setDescription(lines.length ? lines.join('\n') : 'Chưa có ai thắng câu hỏi nào. Hãy chờ câu hỏi tiếp theo nhé! 🎮')
+    .setFooter({ text: 'Trả lời đúng đầu tiên để ghi tên lên bảng vàng!' })
+    .setTimestamp();
+}
+
+function profileEmbed(user, profile) {
+  const recent = (profile?.recentWins || []).map((win) => `${categoryMeta(win.category).emoji} ${categoryMeta(win.category).label} · ${formatMs(win.responseMs)}`);
+  return new EmbedBuilder()
+    .setColor(0x57F287)
+    .setAuthor({ name: `${user.displayName || user.username} • ChatGames`, iconURL: user.displayAvatarURL?.() })
+    .setTitle('🎮 Thành tích ChatGames')
+    .setDescription(profile ? `Bạn đã chiến thắng **${format.format(profile.wins)}** câu hỏi. Tiếp tục luyện tốc độ nhé!` : 'Bạn chưa có chiến thắng nào. Cơ hội đầu tiên có thể đến bất cứ lúc nào!')
+    .addFields(
+      { name: '🏆 Chiến thắng', value: profile ? format.format(profile.wins) : '0', inline: true },
+      { name: '⚡ Nhanh nhất', value: formatMs(profile?.fastestResponseMs), inline: true },
+      { name: '📊 Tốc độ trung bình', value: formatMs(profile?.averageResponseMs), inline: true },
+      { name: '🕘 5 lần gần nhất', value: recent.length ? recent.join('\n') : 'Chưa có dữ liệu', inline: false },
+    )
+    .setFooter({ text: 'ChatGames • Minecraft · Việt Nam · Toán nhanh' })
+    .setTimestamp();
+}
+
+export async function execute(interaction) {
+  const subcommand = interaction.options.getSubcommand();
+  if (subcommand === 'leaderboard') {
+    await interaction.deferReply();
+    const rows = await getChatGameLeaderboard(interaction.options.getInteger('limit') || 10);
+    return interaction.editReply({ embeds: [leaderboardEmbed(rows)], allowedMentions: quietMentions });
+  }
+  if (subcommand === 'me') {
+    await interaction.deferReply();
+    const profile = await getChatGameProfile(interaction.user.id);
+    return interaction.editReply({ embeds: [profileEmbed(interaction.user, profile)], allowedMentions: quietMentions });
+  }
+
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const configResponse = await getConfig();
+  const current = configResponse?.data || configResponse || {};
+  const games = current.chatLevelConfig?.chatGames || {};
+  if (!canManage(interaction, current.chatLevelConfig || {})) return interaction.editReply('❌ Bạn cần quyền Administrator hoặc role quản trị Level Chat.');
+  const patch = {};
+  const optionMap = [
+    ['enabled', 'getBoolean'], ['min-minutes', 'getInteger'], ['max-minutes', 'getInteger'],
+    ['answer-seconds', 'getInteger'], ['bonus-min', 'getInteger'], ['bonus-max', 'getInteger'],
+  ];
+  for (const [name, getter] of optionMap) {
+    const value = interaction.options[getter](name);
+    if (value !== null) patch[{ enabled: 'enabled', 'min-minutes': 'intervalMinMinutes', 'max-minutes': 'intervalMaxMinutes', 'answer-seconds': 'answerWindowSeconds', 'bonus-min': 'bonusExperienceMin', 'bonus-max': 'bonusExperienceMax' }[name]] = value;
+  }
+  const channel = interaction.options.getChannel('channel');
+  if (channel) patch.channelId = channel.id;
+  if (!Object.keys(patch).length) return interaction.editReply({ content: `⚙️ ChatGames hiện **${games.enabled ? 'đang bật' : 'đang tắt'}** · Kênh: ${games.channelId ? `<#${games.channelId}>` : `#${games.fallbackChannelName || 'chat-chung'}`} · Chu kỳ: ${games.intervalMinMinutes || 25}–${games.intervalMaxMinutes || 35} phút.`, allowedMentions: quietMentions });
+  const updated = await updateChatGamesConfig(patch);
+  return interaction.editReply({ content: `✅ Đã cập nhật ChatGames: **${updated.enabled ? 'BẬT' : 'TẮT'}** · ${updated.intervalMinMinutes}–${updated.intervalMaxMinutes} phút · +${updated.bonusExperienceMin}–${updated.bonusExperienceMax} EXP.`, allowedMentions: quietMentions });
+}

@@ -16,6 +16,8 @@ import {
 } from '../handlers/formWizardHandler.js';
 import * as historyCmd from '../commands/history.js';
 import * as setupCommand from '../commands/setup.js';
+import { handleTicketStaffAiInteraction } from '../commands/ticket.js';
+import { handleAiAdminInteraction } from '../commands/ai-admin.js';
 import logger from '../utils/logger.js';
 import { handleSmartButton } from '../handlers/smartButtonHandler.js';
 import {
@@ -29,8 +31,12 @@ import {
   handleTicketMoveButton,
   handleTicketMovePage,
   handleTicketMoveSelect,
+  handleTicketTransferButton,
+  handleTicketTransferModalSubmit,
 } from '../handlers/ticketInteractionHandler.js';
 import { handleSmartLearnButton, handleSmartLearnModal } from '../handlers/smartLearnHandler.js';
+import { handleCommunityInteraction } from '../handlers/communityInteractionHandler.js';
+import { BotGuard } from '../security/botGuard.js';
 
 export const name = 'interactionCreate';
 export const once = false; // Chạy mỗi khi có interaction
@@ -74,8 +80,20 @@ export async function execute(interaction) {
         await handleTicketAiQuestionModal(interaction);
       } else if (interaction.customId.startsWith('ticket_add_details:')) {
         await handleTicketAddDetailsModal(interaction);
-      } else if (interaction.customId.startsWith('smartlearn_reject:') || interaction.customId.startsWith('smartlearn_alternative:')) {
+      } else if (interaction.customId.startsWith('smartlearn_reject:') || interaction.customId.startsWith('smartlearn_alternative:') || interaction.customId.startsWith('smartlearn_publication:')) {
         await handleSmartLearnModal(interaction);
+      } else if (interaction.customId.startsWith('ticket_transfer_modal:') || interaction.customId === 'ticket_transfer_modal') {
+        await handleTicketTransferModalSubmit(interaction);
+      } else if (interaction.customId.startsWith('ticket_staff_ai_modal:')) {
+        await handleTicketStaffAiInteraction(interaction);
+      } else if (interaction.customId.startsWith('ai_admin_')) {
+        await handleAiAdminInteraction(interaction);
+      } else if (
+        interaction.customId.startsWith('suggestion_') ||
+        interaction.customId.startsWith('giftcode_') ||
+        interaction.customId.startsWith('modcheck_')
+      ) {
+        await handleCommunityInteraction(interaction);
       }
       return;
     }
@@ -170,6 +188,12 @@ async function handleSelectMenu(interaction) {
     case customId.startsWith('ticket_type_preselect:'):
       await handleTicketTypePreselect(interaction);
       break;
+    // Handled by dedicated listeners (changelog, meeting, control, faq)
+    case customId.startsWith('changelog_'):
+    case customId.startsWith('meeting_'):
+    case customId.startsWith('control_'):
+    case customId.startsWith('faq_'):
+      return;
     default:
       logger.warn(`Unknown select menu: ${customId}`);
   }
@@ -179,70 +203,117 @@ async function handleSelectMenu(interaction) {
  * Xử lý buttons
  */
 async function handleButton(interaction) {
-  const { customId } = interaction;
+  const lock = BotGuard.acquireButtonLock(interaction);
+  if (!lock.acquired) {
+    if (!interaction.replied && !interaction.deferred) {
+      await interaction.reply({
+        content: lock.message || '⏳ Bạn đang thao tác quá nhanh, vui lòng thử lại sau!',
+        ephemeral: true,
+      }).catch(() => {});
+    }
+    return;
+  }
 
-  logger.info(`Button: ${customId} bởi ${interaction.user.username}`);
+  try {
+    const { customId } = interaction;
 
-  switch (customId) {
-    // Button Claim ticket
-    case 'ticket_claim':
-      await handleClaimButton(interaction);
-      break;
+    logger.info(`Button: ${customId} bởi ${interaction.user.username}`);
 
-    // Button Close ticket
-    case 'ticket_close':
-      await handleCloseButton(interaction);
-      break;
+    switch (customId) {
+      // Button Claim ticket
+      case 'ticket_claim':
+        await handleClaimButton(interaction);
+        break;
 
-    case 'ticket_move':
-      await handleTicketMoveButton(interaction);
-      break;
+      // Button Close ticket
+      case 'ticket_close':
+        await handleCloseButton(interaction);
+        break;
 
-    case 'ticket_quick_ai':
-    case 'ticket_quick_details':
-    case 'ticket_quick_status':
-    case 'ticket_quick_human':
-    case 'ticket_quick_close':
-      await handleTicketQuickButton(interaction);
-      break;
+      case 'ticket_move':
+        await handleTicketMoveButton(interaction);
+        break;
 
-    case 'wizard_fill_text':
-      await handleWizardFillTextButton(interaction);
-      break;
-    case 'wizard_submit':
-      await handleWizardSubmit(interaction);
-      break;
-    case 'wizard_cancel':
-      await handleWizardCancel(interaction);
-      break;
+      case 'ticket_transfer':
+      case 'ticket_handoff':
+        await handleTicketTransferButton(interaction);
+        break;
 
-    default:
-      if (customId.startsWith('ticket_move_page:')) {
-        await handleTicketMovePage(interaction);
-        return;
-      }
-      if (customId.startsWith('smartlearn:')) {
-        await handleSmartLearnButton(interaction);
-        return;
-      }
-      if (customId.startsWith('ticket_ai_')) {
-        await handleTicketAiButton(interaction);
-        return;
-      }
-      if (customId.startsWith('smart:')) {
-        await handleSmartButton(interaction);
-        return;
-      }
-      // Rating buttons: rate:<ticketId>:<score>
-      if (customId.startsWith('rate:')) {
-        await handleRatingButton(interaction);
-        return;
-      }
-      // History buttons: history_send:<id>, history_dm:<id>, history_back:<userId>
-      if (customId.startsWith('history_')) {
-        await historyCmd.handleButton(interaction);
-        return;
-      }
-      logger.warn(`Unknown button: ${customId}`);
+      case 'ticket_quick_ai':
+      case 'ticket_quick_details':
+      case 'ticket_quick_status':
+      case 'ticket_quick_human':
+      case 'ticket_quick_close':
+        await handleTicketQuickButton(interaction);
+        break;
+
+      case 'wizard_fill_text':
+        await handleWizardFillTextButton(interaction);
+        break;
+      case 'wizard_submit':
+        await handleWizardSubmit(interaction);
+        break;
+      case 'wizard_cancel':
+        await handleWizardCancel(interaction);
+        break;
+
+      default:
+        if (customId.startsWith('ticket_move_page:')) {
+          await handleTicketMovePage(interaction);
+          return;
+        }
+        if (customId.startsWith('smartlearn:')) {
+          await handleSmartLearnButton(interaction);
+          return;
+        }
+        if (customId.startsWith('ticket_staff_ai_')) {
+          await handleTicketStaffAiInteraction(interaction);
+          return;
+        }
+        if (customId.startsWith('ai_admin_')) {
+          await handleAiAdminInteraction(interaction);
+          return;
+        }
+        if (customId.startsWith('ticket_ai_')) {
+          await handleTicketAiButton(interaction);
+          return;
+        }
+        if (customId.startsWith('smart:')) {
+          await handleSmartButton(interaction);
+          return;
+        }
+        // Rating buttons: rate:<ticketId>:<score>
+        if (customId.startsWith('rate:')) {
+          await handleRatingButton(interaction);
+          return;
+        }
+        // History buttons: history_send:<id>, history_dm:<id>, history_back:<userId>
+        if (customId.startsWith('history_')) {
+          await historyCmd.handleButton(interaction);
+          return;
+        }
+        // Community buttons (suggestion, giftcode, giveaway, modcheck)
+        if (
+          customId.startsWith('suggestion_') ||
+          customId.startsWith('giftcode_') ||
+          customId.startsWith('giveaway_') ||
+          customId.startsWith('modcheck_')
+        ) {
+          await handleCommunityInteraction(interaction);
+          return;
+        }
+        // Handled by dedicated listeners (meeting, changelog, control, faq)
+        if (
+          customId.startsWith('meeting_') ||
+          customId.startsWith('changelog_') ||
+          customId.startsWith('control_') ||
+          customId.startsWith('faq_')
+        ) {
+          return;
+        }
+        logger.warn(`Unknown button: ${customId}`);
+    }
+  } finally {
+    lock.release();
   }
 }

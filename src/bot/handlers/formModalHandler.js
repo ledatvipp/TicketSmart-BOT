@@ -34,7 +34,7 @@ export async function showDestinationTicketFormModal(interaction, option, cluste
     .setStyle(TextInputStyle.Short)
     .setRequired(true)
     .setMaxLength(100)
-    .setPlaceholder('Ví dụ: Rayjacobs');
+    .setPlaceholder('Ví dụ: zonecluck hoặc PE_LeDat09');
   const supportRequest = new TextInputBuilder()
     .setCustomId('support_request')
     .setLabel('Bạn cần hỗ trợ gì?')

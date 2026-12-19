@@ -13,6 +13,7 @@ import {
 } from 'discord.js';
 import { getConfig, getOptions, getClusters, clearConfigCache } from '../utils/api.js';
 import { mergeClusters } from '../../clusters/clusterCatalog.js';
+import { ensureClusterCategories } from '../handlers/ticketManager.js';
 import logger from '../utils/logger.js';
 
 function extractBase64Attachment(urlStr, defaultFilename) {
@@ -69,8 +70,8 @@ export async function execute(interaction) {
 
     // Map đúng tên field
     const config = {
-      embedTitle:       raw.embedTitle       || '🎫 Hệ Thống Hỗ Trợ Ticket',
-      embedDescription: raw.embedDesc        || raw.embedDescription || 'Chào mừng bạn đến với hệ thống hỗ trợ!',
+      embedTitle:       raw.embedTitle       || '🎫 HỖ TRỢ!',
+      embedDescription: raw.embedDesc        || raw.embedDescription || 'Bạn gặp vấn đề trong game hoặc cần hỗ trợ?\nĐừng lo! Đội ngũ Staff luôn sẵn sàng giúp bạn nhanh chóng & tận tình 💙\n\nHãy chọn loại ticket phù hợp bên dưới và mô tả vấn đề của bạn nhé!',
       embedColor:       raw.embedColor,
       embedThumbnail:   raw.embedThumbnail   || null,
       embedImage:       raw.embedImage       || null,
@@ -105,6 +106,7 @@ export async function execute(interaction) {
     // Lấy danh sách options
     const [options, clusterRows] = await Promise.all([getOptions(), getClusters({ active: true })]);
     const clusters = mergeClusters(clusterRows).filter((cluster) => cluster.isActive !== false);
+    await ensureClusterCategories(interaction.guild, clusters).catch(() => {});
 
     if (!options || options.length === 0) {
       await interaction.editReply({

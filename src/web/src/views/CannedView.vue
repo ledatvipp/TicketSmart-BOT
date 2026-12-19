@@ -5,11 +5,18 @@ import { useToast } from '../stores/toast';
 import { useAuth } from '../stores/auth';
 import StButton from '../components/StButton.vue';
 import Modal from '../components/Modal.vue';
+import { AVAILABLE_MACRO_TAGS } from '../utils/macroInterpolator';
 
 const items = ref([]);
 const editing = ref(null);
 const toast = useToast();
 const auth = useAuth();
+
+function insertTag(tag) {
+  if (!auth.isAdmin || !editing.value) return;
+  const current = editing.value.content || '';
+  editing.value.content = current ? `${current} ${tag}` : tag;
+}
 
 async function load() { items.value = await CannedAPI.list(); }
 onMounted(load);
@@ -106,10 +113,22 @@ async function remove(c) {
     <div class="form-row">
       <label>Nội dung</label>
       <textarea v-model="editing.content" style="min-height: 140px;" placeholder="Xin chào {user}, ticket #{ticketNum} của bạn..." :disabled="!auth.isAdmin"></textarea>
-      <div class="muted text-xs">
-        Biến: <code style="background: var(--bg-2); padding: 1px 5px; border-radius: 4px;">{user}</code>
-        <code style="background: var(--bg-2); padding: 1px 5px; border-radius: 4px; margin-left: 4px;">{ticketNum}</code>
-        <code style="background: var(--bg-2); padding: 1px 5px; border-radius: 4px; margin-left: 4px;">{staff}</code>
+      <div class="macro-chips-container mt-2">
+        <div class="muted text-xs mb-1">
+          Gợi ý biến động (nhấp để chèn):
+        </div>
+        <div class="flex flex-wrap gap-1" style="gap: 4px; display: flex; flex-wrap: wrap;">
+          <button
+            v-for="m in AVAILABLE_MACRO_TAGS"
+            :key="m.tag"
+            type="button"
+            class="badge badge-gray clickable-chip"
+            :title="m.description"
+            @click="insertTag(m.tag)"
+          >
+            <code>{{ m.tag }}</code>
+          </button>
+        </div>
       </div>
     </div>
 
@@ -124,3 +143,19 @@ async function remove(c) {
     </template>
   </Modal>
 </template>
+
+<style scoped>
+.clickable-chip {
+  cursor: pointer;
+  transition: all var(--t-fast) var(--ease-out);
+  user-select: none;
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.clickable-chip:hover {
+  background: var(--primary-container);
+  color: var(--on-primary);
+  border-color: var(--primary);
+}
+</style>

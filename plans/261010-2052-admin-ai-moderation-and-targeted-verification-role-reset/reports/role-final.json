@@ -1,0 +1,34 @@
+{
+  "observedAt": "2026-10-10T14:58:41.590Z",
+  "guildId": "1390328557040828569",
+  "targetRoleId": "1543196526946291783",
+  "operatorId": "877921590573166693",
+  "membersRead": 3158,
+  "successfulUniqueHumans": 216,
+  "skippedInApply": 0,
+  "transientFailedAttempts": 97,
+  "unresolvedFailures": 0,
+  "humanRoleHoldersRemaining": 0,
+  "botRoleHoldersRemaining": 0,
+  "onlyTargetRemovalJournaled": true,
+  "unrelatedRolesUnchangedForInitialHolders": true,
+  "initialStaffHolders": 4,
+  "sessions": [
+    {
+      "snapshot": "logs/role-reset/f450ee78-a343-4bc7-a0e1-2e9c551a9d82.json",
+      "mode": "apply",
+      "completed": 119,
+      "skipped": {},
+      "failed": 97,
+      "journalPath": "C:\\Users\\hp\\IdeaProjects\\Discord\\discord-bot-production\\logs\\role-reset\\f450ee78-a343-4bc7-a0e1-2e9c551a9d82.json.apply.jsonl"
+    },
+    {
+      "snapshot": "logs/role-reset/2c8ba267-3ec1-4555-8f5b-3d2739818514.json",
+      "mode": "apply",
+      "completed": 97,
+      "skipped": {},
+      "failed": 0,
+      "journalPath": "C:\\Users\\hp\\IdeaProjects\\Discord\\discord-bot-production\\logs\\role-reset\\2c8ba267-3ec1-4555-8f5b-3d2739818514.json.apply.jsonl"
+    }
+  ]
+}

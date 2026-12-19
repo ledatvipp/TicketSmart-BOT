@@ -7,6 +7,7 @@ import {
   revokeRefreshToken,
   revokeAllRefreshTokens,
   refreshCookieMaxAgeSeconds,
+  getRefreshRecord,
 } from '../middleware/auth.js';
 import {
   setRefreshCookie,
@@ -18,8 +19,16 @@ import {
 } from '../security/cookies.js';
 import { safeStaff } from '../security/policy.js';
 import { cleanString } from '../security/validation.js';
-import { verifyPassword } from '../security/passwords.js';
+import { verifyPasswordUniformTime } from '../security/passwords.js';
+import { listActiveSessions, revokeSession } from '../security/sessions.js';
+import { clearLoginFailures, getLoginRetryAfter, registerLoginFailure } from '../../lib/loginThrottle.js';
+import { clientIp, clientUserAgent } from '../../lib/clientInfo.js';
+import { recordSecurityEvent } from '../../lib/securityEvents.js';
 import { logAudit } from '../../lib/audit.js';
+
+/** Metadata phiên gắn vào refresh token để hiển thị trong danh sách thiết bị. */
+const sessionMeta = (req) => ({ ip: clientIp(req), userAgent: clientUserAgent(req) });
+
 
 function timingSafeTextEqual(left, right) {
   const a = Buffer.from(String(left || ''));
@@ -66,6 +75,7 @@ export const discordCallback = async (req, res) => {
     const cookieState = getOAuthStateCookie(req);
     clearOAuthStateCookie(res);
     if (!timingSafeTextEqual(state, cookieState)) {
+      await recordSecurityEvent({ type: 'login.failed', req, metadata: { method: 'discord', reason: 'oauth_state' } });
       return res.status(400).json({ success: false, message: 'OAuth state không hợp lệ hoặc đã hết hạn', code: 'OAUTH_STATE_INVALID' });
     }
 
@@ -94,7 +104,16 @@ export const discordCallback = async (req, res) => {
     const discordUser = await userResp.json();
 
     const staff = await prisma.staff.findUnique({ where: { discordId: String(discordUser.id) } });
-    if (!staff) return res.status(403).json({ success: false, message: 'Bạn không có quyền truy cập' });
+    if (!staff) {
+      await recordSecurityEvent({
+        type: 'login.denied',
+        req,
+        actorId: String(discordUser.id),
+        actorName: String(discordUser.username || '').slice(0, 100),
+        metadata: { method: 'discord' },
+      });
+      return res.status(403).json({ success: false, message: 'Bạn không có quyền truy cập' });
+    }
 
     const avatarUrl = discordUser.avatar
       ? `https://cdn.discordapp.com/avatars/${discordUser.id}/${discordUser.avatar}.png`
@@ -108,7 +127,7 @@ export const discordCallback = async (req, res) => {
     });
 
     const accessToken = generateAccessToken({ discordId: updatedStaff.discordId });
-    const refreshToken = await generateRefreshToken(updatedStaff.discordId);
+    const refreshToken = await generateRefreshToken(updatedStaff.discordId, prisma, sessionMeta(req));
     setRefreshCookie(res, refreshToken, refreshCookieMaxAgeSeconds());
 
     await logAudit({
@@ -116,6 +135,13 @@ export const discordCallback = async (req, res) => {
       actorId: updatedStaff.discordId,
       actorName: updatedStaff.username,
       metadata: { requestId: req.requestId },
+    });
+    await recordSecurityEvent({
+      type: 'login.success',
+      req,
+      actorId: updatedStaff.discordId,
+      actorName: updatedStaff.username,
+      metadata: { method: 'discord' },
     });
 
     res.setHeader('Cache-Control', 'no-store');
@@ -126,6 +152,7 @@ export const discordCallback = async (req, res) => {
     res.status(500).json({ success: false, message: 'Lỗi xác thực', requestId: req.requestId });
   }
 };
+
 
 /** POST /api/auth/local — body { username, password }. Local accounts are opt-in. */
 export const localLogin = async (req, res) => {
@@ -140,20 +167,47 @@ export const localLogin = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Tên đăng nhập không hợp lệ', code: 'LOCAL_USERNAME_INVALID' });
     }
 
+    const ip = clientIp(req) || 'unknown';
+    const lockedFor = await getLoginRetryAfter(username, ip);
+    if (lockedFor > 0) {
+      await recordSecurityEvent({ type: 'login.locked', req, actorName: username, metadata: { method: 'local', retryAfter: lockedFor } });
+      res.setHeader('Retry-After', String(lockedFor));
+      return res.status(429).json({
+        success: false,
+        message: `Quá nhiều lần đăng nhập sai. Vui lòng thử lại sau ${Math.ceil(lockedFor / 60)} phút.`,
+        code: 'LOGIN_LOCKED',
+        retryAfter: lockedFor,
+      });
+    }
+
     const account = await prisma.localAccount.findUnique({ where: { username }, include: { staff: true } });
-    const passwordValid = account && await verifyPassword(password, account.passwordHash);
-    if (!passwordValid) {
+    // Luôn tốn một lần scrypt dù tài khoản có tồn tại hay không để không lộ username qua thời gian phản hồi.
+    const passwordValid = await verifyPasswordUniformTime(password, account?.passwordHash);
+    if (!passwordValid || !account) {
+      const state = await registerLoginFailure(username, ip);
+      await recordSecurityEvent({ type: 'login.failed', req, actorName: username, metadata: { method: 'local', locked: state.locked } });
+      if (state.locked) {
+        await recordSecurityEvent({ type: 'login.locked', req, actorName: username, metadata: { method: 'local', retryAfter: state.retryAfter } });
+      }
       return res.status(401).json({ success: false, message: 'Tên đăng nhập hoặc mật khẩu không đúng', code: 'LOCAL_LOGIN_INVALID' });
     }
 
+    await clearLoginFailures(username, ip);
     const accessToken = generateAccessToken({ discordId: account.staff.discordId });
-    const refreshToken = await generateRefreshToken(account.staff.discordId);
+    const refreshToken = await generateRefreshToken(account.staff.discordId, prisma, sessionMeta(req));
     setRefreshCookie(res, refreshToken, refreshCookieMaxAgeSeconds());
     await logAudit({
       action: 'auth.local_login',
       actorId: account.staff.discordId,
       actorName: account.staff.username,
       metadata: { requestId: req.requestId },
+    });
+    await recordSecurityEvent({
+      type: 'login.success',
+      req,
+      actorId: account.staff.discordId,
+      actorName: account.staff.username,
+      metadata: { method: 'local' },
     });
 
     res.setHeader('Cache-Control', 'no-store');
@@ -175,9 +229,20 @@ export const refresh = async (req, res) => {
       return res.status(401).json({ success: false, message: 'Không có refresh session', code: 'REFRESH_MISSING' });
     }
 
-    const rotation = await rotateRefreshToken(rawToken);
+    const rotation = await rotateRefreshToken(rawToken, sessionMeta(req));
     if (rotation.status !== 'ok') {
       clearRefreshCookie(res);
+      if (rotation.status === 'reused') {
+        // Token đã bị thu hồi mà vẫn được dùng => có thể bị đánh cắp. Mọi phiên của user đã bị thu hồi.
+        const staff = await prisma.staff.findUnique({ where: { discordId: rotation.discordId }, select: { username: true } }).catch(() => null);
+        await recordSecurityEvent({
+          type: 'refresh.reuse',
+          req,
+          actorId: rotation.discordId,
+          actorName: staff?.username || null,
+          metadata: { action: 'all_sessions_revoked' },
+        });
+      }
       return res.status(401).json({
         success: false,
         message: rotation.status === 'reused' ? 'Phát hiện refresh token bị sử dụng lại; mọi phiên đã bị thu hồi' : 'Refresh session không hợp lệ',
@@ -220,8 +285,39 @@ export const logoutAll = async (req, res) => {
   await revokeAllRefreshTokens(req.user.discordId);
   clearRefreshCookie(res);
   await logAudit({ action: 'auth.logout_all', actorId: req.user.discordId, actorName: req.user.username });
+  await recordSecurityEvent({
+    type: 'session.revoked',
+    req,
+    actorId: req.user.discordId,
+    actorName: req.user.username,
+    metadata: { scope: 'all_own_sessions' },
+  });
   res.json({ success: true });
 };
+
+/** GET /api/auth/sessions — các phiên đang hoạt động của chính người dùng. */
+export const listMySessions = async (req, res) => {
+  const current = await getRefreshRecord(getRefreshCookie(req));
+  const currentId = current && current.discordId === req.user.discordId && !current.revokedAt ? current.id : null;
+  const sessions = await listActiveSessions({ discordId: req.user.discordId, currentId });
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ success: true, data: sessions });
+};
+
+/** DELETE /api/auth/sessions/:id — chỉ thu hồi được phiên của chính mình. */
+export const revokeMySession = async (req, res) => {
+  const revoked = await revokeSession(req.params.id, { discordId: req.user.discordId });
+  if (!revoked) return res.status(404).json({ success: false, message: 'Không tìm thấy phiên đăng nhập', code: 'SESSION_NOT_FOUND' });
+  await recordSecurityEvent({
+    type: 'session.revoked',
+    req,
+    actorId: req.user.discordId,
+    actorName: req.user.username,
+    metadata: { scope: 'single_own_session' },
+  });
+  res.json({ success: true });
+};
+
 
 export const getMe = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');

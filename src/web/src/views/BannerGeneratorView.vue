@@ -4,14 +4,11 @@ import StButton from '../components/StButton.vue';
 import Tabs from '../components/Tabs.vue';
 import Switch from '../components/Switch.vue';
 import { BannersAPI } from '../api/endpoints';
-import { saveGeneratedBanner } from '../utils/generatedBannerCache';
-import { isSupportedImageFile, normalizeImageUrl } from '../utils/safeContent';
 
 const canvasRef = ref(null);
 const rendering = ref(false);
 const editTab = ref('template');
 const customFontName = ref('');
-const safeImage = (value) => normalizeImageUrl(value);
 
 // Saved Banners state
 const savedBanners = ref([]);
@@ -323,8 +320,8 @@ function render() {
   const bg = new Image();
   bg.crossOrigin = 'anonymous';
 
-  if (form.value.bgSource === 'upload' && safeImage(form.value.customBgUrl)) {
-    bg.src = safeImage(form.value.customBgUrl);
+  if (form.value.bgSource === 'upload' && form.value.customBgUrl) {
+    bg.src = form.value.customBgUrl;
   } else {
     bg.src = backgrounds[form.value.type];
   }
@@ -511,9 +508,11 @@ function render() {
     }
 
     rendering.value = false;
-    saveGeneratedBanner(canvas.toDataURL('image/png')).catch((error) => {
-      console.warn('Failed to cache generated banner:', error);
-    });
+    try {
+      localStorage.setItem('last_generated_banner', canvas.toDataURL('image/png'));
+    } catch (e) {
+      console.warn('Failed to save generated banner:', e);
+    }
   };
 
   bg.onerror = () => {
@@ -636,7 +635,7 @@ async function handleSaveBanner() {
 async function loadSavedBanners() {
   try {
     const data = await BannersAPI.list();
-    savedBanners.value = data.map((banner) => ({ ...banner, safeImageUrl: normalizeImageUrl(banner.imageUrl, { allowData: false, allowBlob: false }) })).filter((banner) => banner.safeImageUrl);
+    savedBanners.value = data;
   } catch (err) {
     console.error('Failed to load saved designs:', err);
   }
@@ -766,7 +765,7 @@ watch(() => form.value.type, () => {
           <label class="custom-bg-upload-box" :class="{ 'has-bg': form.customBgUrl }">
             <span v-if="!form.customBgUrl" class="material-symbols-outlined upload-icon">add_photo_alternate</span>
             <span v-if="!form.customBgUrl" class="upload-text">Chọn ảnh từ máy tính</span>
-            <img v-else :src="safeImage(form.customBgUrl)" class="bg-thumb-preview" />
+            <img v-else :src="form.customBgUrl" class="bg-thumb-preview" />
             <div v-if="form.customBgUrl" class="bg-change-overlay">
               <span class="material-symbols-outlined">autorenew</span>
               <span>Thay đổi ảnh nền</span>
@@ -1320,10 +1319,10 @@ watch(() => form.value.type, () => {
 
         <div v-else class="gallery-list">
           <div v-for="b in savedBanners" :key="b.id" class="gallery-row-card">
-            <img :src="b.safeImageUrl" alt="" class="gallery-row-thumb" />
+            <img :src="b.imageUrl" alt="" class="gallery-row-thumb" />
             <div class="gallery-row-info">
               <span class="gallery-row-name" :title="b.name">{{ b.name }}</span>
-              <span class="gallery-row-url" :title="b.safeImageUrl">{{ b.safeImageUrl }}</span>
+              <span class="gallery-row-url" :title="b.imageUrl">{{ b.imageUrl }}</span>
             </div>
             <div class="gallery-row-actions">
               <button 
@@ -1338,7 +1337,7 @@ watch(() => form.value.type, () => {
                 type="button" 
                 class="btn-icon" 
                 title="Sao chép đường dẫn ảnh" 
-                @click="copyToClipboard(b.safeImageUrl)"
+                @click="copyToClipboard(b.imageUrl)"
               >
                 <span class="material-symbols-outlined">link</span>
               </button>

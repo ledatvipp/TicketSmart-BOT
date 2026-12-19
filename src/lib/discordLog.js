@@ -7,15 +7,27 @@ import { sendChannelMessage } from './discord.js';
 let cfgCache = null;
 let cfgCacheAt = 0;
 const CFG_TTL = 60_000;
+const PUBLIC_TICKET_PANEL_CHANNEL_ID = '1390328557921898578'; // #┃🎫┃ᴛɪᴄᴋᴇᴛ
+const DEFAULT_TICKET_LOG_CHANNEL_ID = '1390328558102122560'; // #log-ticket
+
+function sanitizeLogChannelId(cfg) {
+  const raw = cfg?.logChannelId ? String(cfg.logChannelId).trim() : null;
+  if (!raw) return null;
+  // Tuyệt đối không gửi log hệ thống / SLA Breach vào kênh public #┃🎫┃ᴛɪᴄᴋᴇᴛ
+  if (raw === PUBLIC_TICKET_PANEL_CHANNEL_ID || (cfg?.embedChannelId && raw === String(cfg.embedChannelId).trim())) {
+    return DEFAULT_TICKET_LOG_CHANNEL_ID;
+  }
+  return raw;
+}
 
 async function getLogChannelId() {
   const now = Date.now();
-  if (cfgCache && now - cfgCacheAt < CFG_TTL) return cfgCache.logChannelId;
+  if (cfgCache && now - cfgCacheAt < CFG_TTL) return sanitizeLogChannelId(cfgCache);
   try {
     const cfg = await prisma.guildConfig.findFirst();
     cfgCache = cfg || { logChannelId: null };
     cfgCacheAt = now;
-    return cfgCache.logChannelId;
+    return sanitizeLogChannelId(cfgCache);
   } catch {
     return null;
   }
@@ -124,9 +136,76 @@ function fmtMetadata(action, metadata) {
   }
 }
 
+// Hàng đợi gửi Discord Audit Log (gom tối đa 10 embeds / tin nhắn + giãn cách 1.15s chống lỗi 429 Rate Limit)
+const MAX_LOG_QUEUE_SIZE = 250;
+const MAX_EMBEDS_PER_MESSAGE = 10;
+const BATCH_COALESCE_MS = 350;
+const SEND_INTERVAL_MS = 1150;
+
+const discordLogQueue = [];
+let logFlushTimer = null;
+let isFlushingLogs = false;
+
+function scheduleDiscordLogFlush(delayMs = BATCH_COALESCE_MS) {
+  if (isFlushingLogs || logFlushTimer) return;
+  logFlushTimer = setTimeout(() => {
+    logFlushTimer = null;
+    void flushDiscordLogQueue();
+  }, delayMs);
+  if (typeof logFlushTimer.unref === 'function') logFlushTimer.unref();
+}
+
+async function flushDiscordLogQueue() {
+  if (isFlushingLogs) return;
+  isFlushingLogs = true;
+  try {
+    while (discordLogQueue.length > 0) {
+      const firstChannelId = discordLogQueue[0].channelId;
+      const batchEmbeds = [];
+      let totalChars = 0;
+
+      for (let i = 0; i < discordLogQueue.length && batchEmbeds.length < MAX_EMBEDS_PER_MESSAGE;) {
+        if (discordLogQueue[i].channelId !== firstChannelId) {
+          i++;
+          continue;
+        }
+        const candidate = discordLogQueue[i].embed;
+        const candidateChars = JSON.stringify(candidate).length;
+        if (batchEmbeds.length > 0 && totalChars + candidateChars > 5500) {
+          break;
+        }
+        batchEmbeds.push(candidate);
+        totalChars += candidateChars;
+        discordLogQueue.splice(i, 1);
+      }
+
+      if (batchEmbeds.length > 0) {
+        try {
+          await sendChannelMessage(
+            firstChannelId,
+            { embeds: batchEmbeds, allowedMentions: { parse: [] } },
+            { maxRetries: 5 }
+          );
+        } catch (err) {
+          console.error('[DISCORD LOG ERROR]', err.message);
+        }
+      }
+
+      if (discordLogQueue.length > 0) {
+        await new Promise((resolve) => setTimeout(resolve, SEND_INTERVAL_MS));
+      }
+    }
+  } finally {
+    isFlushingLogs = false;
+    if (discordLogQueue.length > 0) {
+      scheduleDiscordLogFlush(SEND_INTERVAL_MS);
+    }
+  }
+}
+
 /**
  * Push audit event lên Discord log channel.
- * Fire-and-forget — không bao giờ throw.
+ * Fire-and-forget — gom theo batch & giãn cách tự động để không bao giờ bị Discord 429 Rate Limit.
  */
 export async function pushDiscordLog({ action, actorId, actorName, actorKind, ticketId, metadata, createdAt }) {
   try {
@@ -172,7 +251,11 @@ export async function pushDiscordLog({ action, actorId, actorName, actorKind, ti
       timestamp: new Date(ts * 1000).toISOString(),
     };
 
-    await sendChannelMessage(channelId, { embeds: [embed], allowedMentions: { parse: [] } });
+    if (discordLogQueue.length >= MAX_LOG_QUEUE_SIZE) {
+      discordLogQueue.shift();
+    }
+    discordLogQueue.push({ channelId, embed });
+    scheduleDiscordLogFlush();
   } catch (err) {
     console.error('[DISCORD LOG ERROR]', err.message);
   }

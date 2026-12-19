@@ -2,6 +2,11 @@
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
 
 # Dependencies
 node_modules/
@@ -12,14 +17,34 @@ src/web/dist/
 src/generated/client/
 
 # Runtime data
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
 prisma/*.db
 prisma/*.db-*
 uploads/
 logs/
 transcripts/
+backups/
+.deploy-stamp
 
-# OS / editors
+# OS / editors / local agents
 .DS_Store
 .idea/
 .vscode/
+.agents/
+.cache/
+.npm/
 *.log
+
+# Release staging / temporary artifacts
+dist-release/
+License/
+*.tmp
+*.tmp*
+*.bak
+*.zip
+*.tar
+*.tar.gz
+*.pre-*

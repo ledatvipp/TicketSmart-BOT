@@ -1,0 +1,18 @@
+{
+  "snapshot": "logs/role-reset/f450ee78-a343-4bc7-a0e1-2e9c551a9d82.json",
+  "policy": "remove-role",
+  "targetRole": "1543196526946291783",
+  "guildId": "1390328557040828569",
+  "operatorId": "877921590573166693",
+  "holderRows": 216,
+  "counts": {
+    "members": 3158,
+    "changing": 216,
+    "skipped": {
+      "unchanged": 2918,
+      "bot": 24
+    },
+    "retainedUneditableRoles": 6
+  },
+  "allChangesExactlyTargetRemoval": true
+}

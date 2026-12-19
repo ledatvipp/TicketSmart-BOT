@@ -1,5 +1,6 @@
 // Controller quản lý tickets — dùng prisma singleton, emit realtime, ghi audit
 import { prisma } from '../../lib/db.js';
+import { publicTicketPayload } from '../security/policyCore.js';
 import { emit } from '../../lib/realtime.js';
 import { logAudit } from '../../lib/audit.js';
 import { sendChannelMessage, sendDM } from '../../lib/discord.js';
@@ -16,6 +17,10 @@ import {
 } from '../../services/ticketService.js';
 import { MessageActorType, persistTicketMessage } from '../../services/messageService.js';
 import { getOpenTicketLimit } from '../../services/ticketLimit.js';
+
+function ticketForRequest(ticket, req) {
+  return req.authKind === 'bot' || canViewInternal(req.user) ? ticket : publicTicketPayload(ticket);
+}
 
 async function sendResolutionAndRating(ticket, { reason, staffName }) {
   if (!reason || !ticket.creatorId) return;
@@ -55,7 +60,7 @@ export const getTickets = async (req, res) => {
   try {
     const {
       status, optionId, type, priority, clusterKey, search, tag,
-      mineOnly, claimerId, creatorId,
+      mineOnly, claimerId, creatorId, slaStatus,
       dateFrom, dateTo, staleHours,
       sortBy = 'openedAt', sortDir = 'desc',
       page = '1', limit = '20',
@@ -72,6 +77,14 @@ export const getTickets = async (req, res) => {
     if (creatorId) base.creatorId = cleanDiscordId(creatorId);
     if (mineOnly === 'true' && req.authKind !== 'bot') base.claimerId = req.user.discordId;
     if (tag) base.tags = { contains: cleanString(tag, { max: 40 }) };
+    if (slaStatus === 'breached') {
+      base.slaBreachedAt = { not: null };
+    } else if (slaStatus === 'on_track' || slaStatus === 'ok') {
+      base.slaBreachedAt = null;
+    } else if (slaStatus === 'warning') {
+      base.status = { in: ['open', 'claimed'] };
+      base.slaBreachedAt = null;
+    }
     if (Object.keys(base).length) filters.push(base);
 
     if (search) {
@@ -159,7 +172,7 @@ export const getTicketById = async (req, res) => {
       ticket.note = null;
       ticket.aiSummary = null;
     }
-    res.json({ success: true, data: ticket });
+    res.json({ success: true, data: ticketForRequest(ticket, req) });
   } catch (err) {
     if (err instanceof ValidationError) return res.status(400).json({ success: false, message: err.message });
     console.error('[GET TICKET BY ID ERROR]', err);
@@ -176,7 +189,7 @@ export async function getTicketByChannel(req, res) {
       include: { option: true },
     });
     if (!ticket) return res.status(404).json({ success: false, message: 'Không tìm thấy ticket' });
-    res.json({ success: true, data: ticket });
+    res.json({ success: true, data: ticketForRequest(ticket, req) });
   } catch (err) {
     console.error('[GET BY CHANNEL ERROR]', err);
     res.status(500).json({ success: false, message: 'Lỗi lấy ticket' });
@@ -271,7 +284,7 @@ export const createTicket = async (req, res) => {
     }
 
     const config = await prisma.guildConfig.findFirst();
-    const openLimit = getOpenTicketLimit(option?.maxOpenPerUser);
+    const openLimit = getOpenTicketLimit(option?.maxOpenPerUser, config?.globalMaxOpenPerUser);
     const cooldownSeconds = Math.max(0, Number(config?.ticketCooldownSeconds ?? 60));
 
     const creation = await prisma.$transaction(async (tx) => {
@@ -365,7 +378,7 @@ export const createTicket = async (req, res) => {
       },
     });
     if (!reused) emit('ticket:created', ticket);
-    res.status(reused ? 200 : 201).json({ success: true, data: ticket, reused });
+    res.status(reused ? 200 : 201).json({ success: true, data: ticketForRequest(ticket, req), reused });
   } catch (err) {
     if (err instanceof ValidationError) return res.status(err.statusCode || 400).json({ success: false, message: err.message, code: err.code });
     console.error('[CREATE TICKET ERROR]', err);
@@ -385,7 +398,7 @@ export const updateTicketChannel = async (req, res) => {
     if (result.count !== 1) return res.status(409).json({ success: false, message: 'Ticket không còn ở trạng thái tạo hoặc đã có channel' });
     const ticket = await prisma.ticket.findUnique({ where: { id: req.params.id }, include: TICKET_INCLUDE });
     emit('ticket:updated', ticket);
-    res.json({ success: true, data: ticket });
+    res.json({ success: true, data: ticketForRequest(ticket, req) });
   } catch (err) {
     if (err instanceof ValidationError) return res.status(400).json({ success: false, message: err.message });
     console.error('[UPDATE CHANNEL]', err);
@@ -433,7 +446,7 @@ export const updateTicketNote = async (req, res) => {
       ticketId: ticket.id, metadata: { length: note?.length || 0 },
     });
     emit('ticket:updated', { id: ticket.id, optionId: ticket.optionId, note });
-    res.json({ success: true, data: ticket });
+    res.json({ success: true, data: ticketForRequest(ticket, req) });
   } catch (err) {
     if (err instanceof ValidationError) return res.status(400).json({ success: false, message: err.message });
     console.error('[UPDATE NOTE ERROR]', err);
@@ -454,7 +467,7 @@ export const updateTicketPriority = async (req, res) => {
       ticketId: ticket.id, metadata: { from: before, to: priority },
     });
     emit('ticket:updated', ticket);
-    res.json({ success: true, data: ticket });
+    res.json({ success: true, data: ticketForRequest(ticket, req) });
   } catch (err) {
     if (err instanceof ValidationError) return res.status(400).json({ success: false, message: err.message });
     console.error('[UPDATE PRIORITY ERROR]', err);
@@ -505,7 +518,7 @@ export const updateTicketWorkflow = async (req, res) => {
       },
     });
     emit('ticket:updated', ticket);
-    return res.json({ success: true, data: ticket });
+    return res.json({ success: true, data: ticketForRequest(ticket, req) });
   } catch (err) {
     if (err instanceof ValidationError) return res.status(400).json({ success: false, message: err.message });
     console.error('[UPDATE DASHBOARD WORKFLOW ERROR]', err);
@@ -525,7 +538,7 @@ export const claimTicket = async (req, res) => {
     await logAudit({ action: 'ticket.claim', actorId: actor.discordId, actorName: actor.username, actorKind: actor.kind, ticketId: result.ticket.id });
     emit('ticket:claimed', result.ticket);
     emit('ticket:updated', result.ticket);
-    res.json({ success: true, data: result.ticket });
+    res.json({ success: true, data: ticketForRequest(result.ticket, req) });
   } catch (err) {
     if (err instanceof ValidationError) return res.status(400).json({ success: false, message: err.message });
     console.error('[CLAIM ERROR]', err);
@@ -555,7 +568,7 @@ export const closeTicket = async (req, res) => {
     }
     emit('ticket:closed', result.ticket);
     emit('ticket:updated', result.ticket);
-    res.json({ success: true, data: result.ticket });
+    res.json({ success: true, data: ticketForRequest(result.ticket, req) });
   } catch (err) {
     if (err instanceof ValidationError) return res.status(400).json({ success: false, message: err.message });
     console.error('[CLOSE ERROR]', err);
@@ -851,7 +864,7 @@ export const updateTicketTags = async (req, res) => {
       ticketId: ticket.id, metadata: { tags },
     });
     emit('ticket:updated', ticket);
-    res.json({ success: true, data: ticket });
+    res.json({ success: true, data: ticketForRequest(ticket, req) });
   } catch (err) {
     if (err instanceof ValidationError) return res.status(400).json({ success: false, message: err.message });
     console.error('[TAGS ERROR]', err);
@@ -983,7 +996,7 @@ export async function claimByChannel(req, res) {
     await logAudit({ action: 'ticket.claim', actorId: actor.discordId, actorName: actor.username, actorKind: actor.kind, ticketId: result.ticket.id });
     emit('ticket:claimed', result.ticket);
     emit('ticket:updated', result.ticket);
-    res.json({ success: true, data: result.ticket });
+    res.json({ success: true, data: ticketForRequest(result.ticket, req) });
   } catch (err) {
     if (err instanceof ValidationError) return res.status(400).json({ success: false, message: err.message });
     console.error('[CLAIM BY CHANNEL ERROR]', err);
@@ -1055,7 +1068,7 @@ export async function updateTicketWorkflowByChannel(req, res) {
       ticketId: ticket.id, metadata: { fields: Object.keys(data), workflowStatus: ticket.workflowStatus, aiPaused: ticket.aiPaused },
     });
     emit('ticket:updated', ticket);
-    res.json({ success: true, data: ticket });
+    res.json({ success: true, data: ticketForRequest(ticket, req) });
   } catch (err) {
     if (err instanceof ValidationError) return res.status(400).json({ success: false, message: err.message });
     console.error('[UPDATE TICKET WORKFLOW ERROR]', err);
@@ -1086,7 +1099,7 @@ async function assignTicketBySelector(req, res, selector) {
   });
   emit('ticket:claimed', result.ticket);
   emit('ticket:updated', result.ticket);
-  return res.json({ success: true, data: result.ticket });
+  return res.json({ success: true, data: ticketForRequest(result.ticket, req) });
 }
 
 export async function assignTicket(req, res) {
@@ -1125,7 +1138,7 @@ export async function closeByChannel(req, res) {
     });
     emit('ticket:closed', result.ticket);
     emit('ticket:updated', result.ticket);
-    res.json({ success: true, data: result.ticket });
+    res.json({ success: true, data: ticketForRequest(result.ticket, req) });
   } catch (err) {
     if (err instanceof ValidationError) return res.status(400).json({ success: false, message: err.message });
     console.error('[CLOSE BY CHANNEL ERROR]', err);
@@ -1156,7 +1169,32 @@ async function handleMoveResult(req, res, result) {
   });
   emit('ticket:moved', { ticketId: result.ticket.id, optionId: result.ticket.optionId, ticket: result.ticket, move: result.move });
   emit('ticket:updated', result.ticket);
-  return res.json({ success: true, data: { ticket: result.ticket, move: result.move } });
+  return res.json({
+    success: true,
+    ticket: ticketForRequest(result.ticket, req),
+    data: { ticket: ticketForRequest(result.ticket, req), move: result.move },
+  });
+}
+
+export async function moveTicket(req, res) {
+  try {
+    const actor = actorFromRequest(req);
+    const targetOptionId = cleanId(req.body?.targetOptionId || req.body?.optionId, 'Target option ID');
+    const targetClusterKey = req.body?.clusterKey || req.body?.clusterId ? cleanString(req.body.clusterKey || req.body.clusterId, { max: 100 }) : undefined;
+    const reason = req.body?.reason ? cleanString(req.body.reason, { max: 500 }) : null;
+    const fromCategoryId = req.body?.fromCategoryId ? cleanDiscordId(req.body.fromCategoryId, 'From category ID') : null;
+    const toCategoryId = req.body?.toCategoryId ? cleanDiscordId(req.body.toCategoryId, 'To category ID') : null;
+    const source = req.authKind === 'bot' ? 'discord' : 'dashboard';
+    const result = await moveTicketRecord({
+      selector: { id: cleanId(req.params.id, 'Ticket ID') },
+      actor, user: req.user, targetOptionId, reason, source, fromCategoryId, toCategoryId, targetClusterKey,
+    });
+    return handleMoveResult(req, res, result);
+  } catch (err) {
+    if (err instanceof ValidationError) return res.status(400).json({ success: false, message: err.message });
+    console.error('[MOVE TICKET ERROR]', err);
+    return res.status(500).json({ success: false, message: 'Lỗi chuyển mục ticket' });
+  }
 }
 
 export async function moveByChannel(req, res) {

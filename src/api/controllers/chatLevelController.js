@@ -5,12 +5,18 @@ import {
   deferRewardGrant,
   experienceForNextLevel,
   getChatLeaderboard,
+  getChatLevelOverview,
   getChatLevelProfile,
   getChatRankPosition,
   getChatLevelSetupStatus,
+  getHappyHourStatus,
+  getMemberActivityStats,
+  getWeeklyChatLeaderboard,
   leaseRewardGrants,
+  parseChatLevelConfig,
   retryRewardGrant,
 } from '../../services/chatLevelService.js';
+import { resolveGuildMembers } from '../../lib/discordMembers.js';
 
 function positiveInteger(value, fallback, max, label) {
   return cleanInteger(value === undefined ? fallback : value, { min: 1, max, fallback, field: label });
@@ -24,16 +30,47 @@ function profilePayload(profile, position = null) {
 export async function getLeaderboard(req, res) {
   const guildId = cleanDiscordId(req.query.guildId || process.env.GUILD_ID, 'Guild ID');
   const limit = positiveInteger(req.query.limit, 10, 100, 'Leaderboard limit');
-  const profiles = await getChatLeaderboard(guildId, limit);
-  res.json({ success: true, data: profiles.map((profile, index) => profilePayload(profile, index + 1)) });
+  const period = String(req.query.period || 'all').toLowerCase() === 'week' ? 'week' : 'all';
+  const profiles = period === 'week'
+    ? await getWeeklyChatLeaderboard(guildId, limit)
+    : await getChatLeaderboard(guildId, limit);
+  // Dashboard xin ?resolve=1 để có tên/avatar; bot Discord không cần nên mặc định bỏ qua.
+  const resolve = ['1', 'true'].includes(String(req.query.resolve || '').toLowerCase());
+  const members = resolve ? await resolveGuildMembers(guildId, profiles.map((profile) => profile.userId)) : null;
+  res.json({
+    success: true,
+    data: profiles.map((profile, index) => ({
+      ...profilePayload(profile, profile.position ?? (index + 1)),
+      ...(members ? { member: members[profile.userId] || null } : {}),
+    })),
+  });
+}
+
+export async function getOverview(req, res) {
+  const guildId = cleanDiscordId(req.query.guildId || process.env.GUILD_ID, 'Guild ID');
+  const [overview, configRow] = await Promise.all([
+    getChatLevelOverview({ guildId }),
+    prisma.guildConfig.findUnique({ where: { guildId }, select: { chatLevelConfig: true } }),
+  ]);
+  const chatConfig = parseChatLevelConfig(configRow?.chatLevelConfig);
+  res.json({
+    success: true,
+    data: {
+      ...overview,
+      happyHour: getHappyHourStatus(chatConfig),
+    },
+  });
 }
 
 export async function getProfile(req, res) {
   const guildId = cleanDiscordId(req.query.guildId || process.env.GUILD_ID, 'Guild ID');
   const userId = cleanDiscordId(req.params.userId, 'User ID');
   const profile = await getChatLevelProfile(guildId, userId);
-  const position = await getChatRankPosition(guildId, userId, prisma, profile);
-  res.json({ success: true, data: { guildId, userId, ...profilePayload(profile, position) } });
+  const [position, stats] = await Promise.all([
+    getChatRankPosition(guildId, userId, prisma, profile),
+    getMemberActivityStats({ guildId, userId }),
+  ]);
+  res.json({ success: true, data: { guildId, userId, ...profilePayload(profile, position), stats } });
 }
 
 export async function listGrants(req, res) {
@@ -48,7 +85,7 @@ export async function listGrants(req, res) {
 
 export async function retryGrant(req, res) {
   const ok = await retryRewardGrant(cleanString(req.params.id, { min: 1, max: 64, allowEmpty: false, field: 'Grant ID' }));
-  if (!ok) return res.status(409).json({ success: false, message: 'Phần thưởng này đã hoàn tất hoặc đang được xử lý. Bạn chưa cần thao tác thêm.' });
+  if (!ok) return res.status(409).json({ success: false, message: 'Grant không thể retry (đã hoàn thành hoặc đang được lease)' });
   res.json({ success: true });
 }
 

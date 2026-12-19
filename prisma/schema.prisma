@@ -1,6 +1,7 @@
 generator client {
-  provider = "prisma-client-js"
-  output   = "../src/generated/client"
+  provider      = "prisma-client-js"
+  output        = "../src/generated/client"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
 }
 
 datasource db {
@@ -59,6 +60,7 @@ model Option {
   autoCloseHours      Int? // tự đóng sau X giờ inactive
   autoEscalateMinutes Int? // ping role + urgent nếu chưa claim sau X phút
   slaResponseMinutes  Int? // SLA mục tiêu first response
+  slaResolutionMinutes Int? // SLA mục tiêu giải quyết ticket (phút)
 
   // ── Permission: staff role được phép xem option này (CSV discord role IDs, trống = mọi staff)
   allowedStaffRoles String @default("")
@@ -103,6 +105,8 @@ model Ticket {
   openedAt      DateTime  @default(now())
   claimedAt     DateTime?
   closedAt      DateTime?
+  // Auto Cleanup: thời điểm đã xếp lịch xóa kênh Discord của ticket đã đóng (null = chưa).
+  channelCleanupQueuedAt DateTime?
 
   // SLA / metrics
   firstResponseAt DateTime?
@@ -154,6 +158,7 @@ model Ticket {
   @@index([priority])
   @@index([openedAt])
   @@index([channelId])
+  @@index([status, closedAt])
   @@index([creatorId])
   @@index([claimerId])
   @@index([slaBreachedAt])
@@ -231,7 +236,7 @@ model Staff {
   role           String  @default("MOD") // VIEWER | MOD | SENIOR | ADMIN
   // ── Granular permissions (JSON object: { canClose, canReopen, canBulk, canConfig, canStaff, ... })
   permissions    String  @default("{}")
-  // ── Per-option visibility: CSV optionIds, trống = mọi option
+  // ── Per-option visibility: CSV optionIds; trống = mọi option (legacy), !none = không option nào
   allowedOptions String  @default("")
   // Legacy reserved fields. v7.2.2 security hardening disables and clears them;
   // do not claim 2FA protection until a complete challenge flow is implemented.
@@ -272,6 +277,10 @@ model RefreshToken {
   expiresAt DateTime
   createdAt DateTime  @default(now())
   revokedAt DateTime?
+  // Metadata phiên đăng nhập — chỉ phục vụ hiển thị/thu hồi, không dùng để xác thực.
+  ip         String?
+  userAgent  String?
+  lastUsedAt DateTime?
 
   @@index([discordId])
   @@index([expiresAt])
@@ -354,6 +363,27 @@ model WebhookDelivery {
   @@index([webhookId, createdAt])
 }
 
+
+// ── Durable bot/Discord side-effect outbox ────────────────────────────────
+model BotActionDelivery {
+  id            String    @id @default(cuid())
+  dedupeKey     String    @unique
+  kind          String
+  ticketId      String?
+  channelId     String
+  payload       String    @default("{}")
+  status        String    @default("pending") // pending | processing | retry | delivered | dead
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now())
+  lockedAt      DateTime?
+  lastError     String?
+  createdAt     DateTime  @default(now())
+  deliveredAt   DateTime?
+
+  @@index([status, nextAttemptAt])
+  @@index([ticketId, createdAt])
+}
+
 // ── User push subscriptions cho PWA ──────────────────────────────────────
 model PushSubscription {
   id        String   @id @default(cuid())
@@ -388,6 +418,7 @@ model SmartConversation {
   guildId          String
   channelId        String
   userId           String
+  purpose          String   @default("support")
   status           String   @default("active") // active | awaiting_clarification | closed
   context          String   @default("{}")
   pendingIntents   String   @default("[]")
@@ -400,7 +431,7 @@ model SmartConversation {
   updatedAt        DateTime @updatedAt
   messages         SmartConversationMessage[]
 
-  @@unique([guildId, channelId, userId])
+  @@unique([guildId, channelId, userId, purpose])
   @@index([expiresAt])
   @@index([userId, updatedAt])
 }
@@ -592,6 +623,93 @@ model KnowledgeCandidate {
   @@index([lastSeenAt])
 }
 
+model AdminAiDraft {
+  id         String   @id @default(cuid())
+  ownerId    String
+  guildId    String
+  kind       String
+  targetId   String
+  payload    String
+  sourceHash String
+  metadata   String   @default("{}")
+  result     String   @default("{}")
+  status     String   @default("DRAFT")
+  revision   Int      @default(1)
+  expiresAt  DateTime
+  approvedAt DateTime?
+  appliedAt  DateTime?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([guildId, ownerId, status, expiresAt])
+  @@index([guildId, kind, targetId])
+}
+
+model AiUsageCounter {
+  id String @id @default(cuid())
+  guildId String
+  provider String
+  model String
+  purpose String
+  requests Int @default(0)
+  failures Int @default(0)
+  inputTokens Int @default(0)
+  outputTokens Int @default(0)
+  reasoningTokens Int @default(0)
+  lastError String?
+  lastRequestAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([guildId, provider, model, purpose])
+}
+
+model ModerationCase {
+  id String @id @default(cuid())
+  dedupeKey String @unique
+  guildId String
+  channelId String
+  userId String
+  sourceMessageId String?
+  origin String @default("AUTOMATIC")
+  category String
+  confidence Float @default(0)
+  status String @default("PENDING")
+  evidence String @default("[]")
+  messageIds String @default("[]")
+  reason String @default("")
+  provider String?
+  model String?
+  actorId String?
+  reviewerId String?
+  reviewReason String?
+  policyVersion Int @default(1)
+  lastObservedAt DateTime @default(now())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  reminderDeliveredAt DateTime?
+  timeoutUntil DateTime?
+  expiresAt DateTime?
+
+  @@index([guildId, userId, status, createdAt])
+  @@index([guildId, channelId, createdAt])
+  @@index([createdAt])
+}
+
+model ModerationSlowmodeState {
+  id String @id @default(cuid())
+  guildId String
+  channelId String
+  originalDelay Int
+  appliedDelay Int
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([guildId, channelId])
+  @@index([expiresAt])
+}
+
 model KnowledgeReview {
   id           String             @id @default(cuid())
   candidateId  String
@@ -599,6 +717,8 @@ model KnowledgeReview {
   reviewerId   String
   reviewerName String
   reviewerKind String             @default("STAFF")
+  publicationConfirmed Boolean   @default(false)
+  candidateFingerprint String    @default("")
   action       String // APPROVE | REJECT | ALTERNATIVE
   answer       String?
   reason       String?
@@ -633,6 +753,7 @@ model ActionExecution {
 }
 
 model GuildConfig {
+  aiAdminOnly Boolean @default(true)
   id             String  @id @default(cuid())
   guildId        String  @unique
   embedChannelId String?
@@ -672,6 +793,7 @@ model GuildConfig {
   slaUrgentMinutes Int @default(15)
   slaHighMinutes   Int @default(60)
   slaNormalMinutes Int @default(240)
+  slaResolutionMinutes Int @default(1440) // SLA mục tiêu giải quyết ticket toàn cục (phút)
 
   // Auto-action defaults (override per-option)
   defaultAutoCloseHours      Int @default(0) // 0 = tắt
@@ -690,6 +812,12 @@ model GuildConfig {
   openRouterEmbeddingModel    String  @default("openai/text-embedding-3-small")
   openRouterReasoningEnabled  Boolean @default(true)
   openRouterReasoningEffort   String  @default("low") // minimal | low | medium | high
+  miniMaxModel                 String  @default("MiniMax-M3")
+  miniMaxThinkingEnabled       Boolean @default(false)
+  miniMaxMaxCompletionTokens   Int     @default(4096)
+  aiChatConfig                 String  @default("{}")
+  conversationLearningConfig   String  @default("{}")
+  moderationConfig             String  @default("{}")
 
   // Smart Assistant: Rule Engine + AI Intent Router
   smartSupportEnabled    Boolean @default(false)
@@ -775,6 +903,12 @@ model GuildConfig {
 
   // Level Chat v1. JSON is deliberately configuration-only: Minecraft secrets stay in env.
   chatLevelConfig String @default("{\"version\":1,\"enabled\":false,\"requiredVerifiedRoleIds\":[\"1543196526946291783\"],\"allowedChannelIds\":[],\"xpPerMessage\":20,\"minContentLength\":10,\"cooldownSeconds\":60,\"similarityWindow\":10,\"similarityThreshold\":0.9,\"levelRoles\":[],\"rewardSpins\":1,\"rewardMilestones\":[],\"minecraftServiceId\":\"default\",\"maxRewardAttempts\":12,\"rewardRetryBaseSeconds\":60,\"announcementEnabled\":true,\"announcementChannelId\":null,\"adminRoleIds\":[]}")
+
+  // Server IP: tự trả lời địa chỉ IP Minecraft khi thành viên hỏi (JSON, xem src/serverip/config.js).
+  serverIpConfig String @default("{}")
+
+  // Auto Cleanup: giữ kênh ticket đã đóng N giờ rồi tự xóa. 0 = tắt (xóa ngay như cũ).
+  closedTicketRetentionHours Int @default(0)
 }
 
 // Persistent per-guild Discord chat progress. `experience` is progress toward the
@@ -806,6 +940,7 @@ model ChatLevelMessage {
 
   @@unique([guildId, messageId])
   @@index([guildId, userId, createdAt])
+  @@index([createdAt])
 }
 
 // Durable Minecraft reward outbox. A level can create at most one grant.
@@ -834,6 +969,103 @@ model ChatLevelRewardGrant {
   @@index([status, nextAttemptAt])
   @@index([minecraftServiceId, status, nextAttemptAt])
   @@index([guildId, userId, createdAt])
+}
+
+// ChatGames scheduler state. The durable nextQuestionAt prevents restart bursts.
+model ChatGameChannelState {
+  id              String   @id @default(cuid())
+  guildId         String
+  channelId       String
+  nextQuestionAt  DateTime
+  lastQuestionAt  DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([guildId, channelId])
+  @@index([nextQuestionAt])
+}
+
+// A persisted question lifecycle; activeSlot is non-null only for PENDING/OPEN.
+model ChatGameRound {
+  id                    String   @id @default(cuid())
+  guildId               String
+  channelId             String
+  activeSlot            String?
+  status                String   @default("PENDING")
+  category              String
+  questionKey           String
+  questionText          String
+  answerSpec            String
+  questionMessageId     String?  @unique
+  scheduledAt           DateTime @default(now())
+  openedAt              DateTime?
+  expiresAt             DateTime?
+  closedAt              DateTime?
+  winnerUserId          String?
+  winnerMessageId       String?
+  winnerMessageCreatedAt DateTime?
+  winnerResponseMs      Int?
+  bonusExperience       Int
+  presentationUpdatedAt DateTime?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  attempts              ChatGameAnswerAttempt[]
+  win                   ChatGameWin?
+
+  @@unique([guildId, channelId, activeSlot])
+  @@index([guildId, channelId, status, expiresAt])
+  @@index([guildId, channelId, scheduledAt])
+  @@index([guildId, channelId, questionKey])
+}
+
+model ChatGameAnswerAttempt {
+  id                 String         @id @default(cuid())
+  roundId            String
+  round              ChatGameRound  @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  guildId            String
+  channelId          String
+  userId             String
+  messageId          String
+  normalizedAnswer   String
+  outcome            String
+  messageCreatedAt   DateTime
+  createdAt          DateTime       @default(now())
+
+  @@unique([guildId, messageId])
+  @@index([roundId, userId, createdAt])
+  @@index([roundId, messageCreatedAt])
+}
+
+model ChatGameWin {
+  id               String        @id @default(cuid())
+  roundId          String        @unique
+  round            ChatGameRound  @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  guildId          String
+  userId           String
+  category         String
+  responseMs       Int
+  bonusExperience  Int
+  answeredAt       DateTime
+  createdAt        DateTime      @default(now())
+
+  @@index([guildId, responseMs])
+  @@index([guildId, userId, answeredAt])
+  @@index([guildId, category, answeredAt])
+}
+
+model ChatGamePlayerStat {
+  id                 String   @id @default(cuid())
+  guildId            String
+  userId             String
+  wins               Int      @default(0)
+  totalResponseMs    Int      @default(0)
+  fastestResponseMs  Int?
+  lastWinAt          DateTime?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@unique([guildId, userId])
+  @@index([guildId, fastestResponseMs, wins])
 }
 
 // Non-secret heartbeat written only after a valid Minecraft HMAC request.
@@ -869,3 +1101,427 @@ model AiProviderCredential {
   @@unique([guildId, provider])
   @@index([guildId])
 }
+
+// ── Quản lý Cuộc họp & Điểm danh + Thư ký AI Voice (M1 + M2) ─────────────
+model Meeting {
+  id                    String                     @id @default(cuid())
+  title                 String
+  description           String?
+  scheduledAt           DateTime                   // Thời gian bắt đầu cuộc họp (Giờ Bangkok / ICT)
+  attendanceDeadline    DateTime?                  // Thời hạn điểm danh tối đa (mặc định scheduledAt + 5 phút)
+  voiceUrl              String                     // Link phòng họp voice Discord
+  voiceChannelId        String?                    // Discord Voice Channel ID (nếu có)
+  announcementChannelId String?                    // Kênh Discord gửi Embed thông báo
+  status                String                     @default("SCHEDULED") // SCHEDULED | NOTIFIED | IN_PROGRESS | COMPLETED | CANCELLED
+  recordVoice           Boolean                    @default(true)        // Bật Thư ký AI tự động vào Voice ghi biên bản
+  penaltiesFinalized    Boolean                    @default(false)       // Đã chốt danh sách vắng & phạt ở G + 5p chưa
+  recordingStatus       String                     @default("IDLE")      // IDLE | RECORDING | SUMMARIZING | COMPLETED | FAILED
+  startedAt             DateTime?                  // Thời điểm bắt đầu ghi nhận phiên họp
+  endedAt               DateTime?                  // Thời điểm kết thúc phiên họp
+  defaultPenalty        Int                        @default(100000)      // Phạt cơ bản: 100.000 VNĐ
+  thirdPenalty          Int                        @default(500000)      // Phạt lần thứ 3 trong tháng: 500.000 VNĐ
+  requiredUserIds       String                     @default("[]")        // JSON mảng Discord User ID bắt buộc
+  remindMessageId       String?                    // Message ID embed thông báo trước giờ G
+  remindDmSent          Boolean                    @default(false)       // Đã gửi DM riêng từng thành viên chưa
+  checkinMessageId      String?                    // Message ID embed mời vào voice điểm danh (giờ G)
+  summaryMessageId      String?                    // Message ID embed biên bản AI sau khi họp xong
+  aiSummary             String?                    // Tóm tắt biên bản cuộc họp bởi AI
+  transcriptText        String?                    // Toàn bộ lời thoại chi tiết dạng văn bản
+  notes                 String?                    // Ghi chú nội bộ admin
+  creatorId             String                     // Discord ID người tạo
+  creatorName           String                     // Tên người tạo
+  createdAt             DateTime                   @default(now())
+  updatedAt             DateTime                   @updatedAt
+  attendees             MeetingAttendee[]
+  transcriptSegments    MeetingTranscriptSegment[]
+
+  @@index([status, scheduledAt])
+  @@index([scheduledAt])
+}
+
+model MeetingTranscriptSegment {
+  id          String   @id @default(cuid())
+  meetingId   String
+  meeting     Meeting  @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  speakerId   String
+  speakerName String
+  content     String
+  durationMs  Int      @default(0)
+  startedAt   DateTime @default(now())
+  createdAt   DateTime @default(now())
+
+  @@index([meetingId, startedAt])
+}
+
+model MeetingAttendee {
+  id                    String    @id @default(cuid())
+  meetingId             String
+  meeting               Meeting   @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  discordId             String
+  discordName           String?
+  discordAvatar         String?
+  status                String    @default("PENDING") // PENDING | CONFIRMED | EXCUSED | ATTENDED | ABSENT
+  excuseReason          String?   // Lý do báo vắng do user nhập qua Modal Discord hoặc Admin nhập
+  excusedAt             DateTime? // Thời điểm báo vắng
+  checkedInAt           DateTime? // Thời điểm bấm điểm danh thành công
+  penaltyAmount         Int       @default(0) // Số tiền phạt bị tính (0, 100.000, 500.000...)
+  penaltyReason         String?   // Diễn giải lý do phạt
+  violationCountInMonth Int       @default(0) // Số lần vắng trong tháng tính đến cuộc họp này
+  adminNote             String?   // Ghi chú duyệt của Admin (ví dụ: đã chuyển tiền phạt, miễn phạt)
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@unique([meetingId, discordId])
+  @@index([discordId, status])
+  @@index([meetingId, status])
+  @@index([createdAt])
+}
+
+// ── Quản lý Changelogs định kỳ (M1) ───────────────────────────────────────
+model Changelog {
+  id               String    @id @default(cuid())
+  version          String    // Ví dụ: v7.4.0, v1.0.0
+  title            String
+  category         String    @default("GENERAL") // FEATURE | BUGFIX | IMPROVEMENT | GENERAL
+  content          String    // Nội dung chi tiết (Markdown)
+  rawNotes         String?   // Ghi chú thô ban đầu (từ Discord Modal hoặc Admin phác thảo)
+  tags             String    @default("[]") // JSON mảng nhãn
+  status           String    @default("DRAFT") // DRAFT | PUBLISHED | ARCHIVED
+  aiRefined        Boolean   @default(false) // Đã qua AI định dạng & trau chuốt chưa
+  aiSummary        String?   // Tóm tắt ngắn gọn bởi AI
+  authorId         String
+  authorName       String
+  authorAvatar     String?
+  discordChannelId String?   // Kênh Discord đã xuất bản
+  discordMessageId String?   // Tin nhắn Embed đã đăng
+  publishedAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([status, publishedAt])
+  @@index([version])
+  @@index([category])
+  @@index([createdAt])
+}
+
+model ChangelogSchedule {
+  id             String    @id @default("global")
+  enabled        Boolean   @default(true)
+  channelId      String?   // Kênh thông báo nhắc nhở nội bộ của Admin
+  intervalDays   Int       @default(3) // Chu kỳ nhắc nhở (mặc định 3 ngày)
+  lastRemindedAt DateTime?
+  nextReminderAt DateTime?
+  lastMessageId  String?   // ID tin nhắn thông báo có nút "Viết changelogs"
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+}
+
+
+// ── Security center: sự kiện bảo mật & chống brute-force bền vững ───────────
+model SecurityEvent {
+  id        String   @id @default(cuid())
+  type      String   // login.failed | login.locked | bot_auth.failed | refresh.reuse | ...
+  severity  String   @default("info") // info | warning | critical
+  ip        String?
+  actorId   String?
+  actorName String?
+  userAgent String?
+  path      String?
+  metadata  String   @default("{}")
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([type, createdAt])
+  @@index([severity, createdAt])
+  @@index([ip])
+}
+
+// Bucket đếm lần đăng nhập thất bại. Dùng epoch seconds để upsert nguyên tử bằng SQL thuần.
+model LoginThrottle {
+  bucketKey String @id
+  attempts  Int    @default(0)
+  expiresAt Int
+
+  @@index([expiresAt])
+}
+
+// ── Notification center ─────────────────────────────────────────────────────
+model Notification {
+  id        String    @id @default(cuid())
+  type      String    @default("info") // info | success | warning | error
+  category  String    @default("system") // system | security | ticket | ...
+  title     String
+  message   String
+  // all | admin | perm:<permission> — quyết định staff nào được thấy thông báo.
+  audience  String    @default("all")
+  dedupeKey String?
+  metadata  String    @default("{}")
+  createdAt DateTime  @default(now())
+  expiresAt DateTime?
+
+  reads NotificationRead[]
+
+  @@index([createdAt])
+  @@index([audience, createdAt])
+  @@index([dedupeKey, createdAt])
+}
+
+// Trạng thái đã đọc/ẩn theo từng staff, không ảnh hưởng người khác.
+model NotificationRead {
+  notificationId String
+  discordId      String
+  readAt         DateTime @default(now())
+  dismissed      Boolean  @default(false)
+
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@id([notificationId, discordId])
+  @@index([discordId, dismissed])
+}
+
+// ── Hệ thống Sao lưu & Khôi phục (Guild + Bot) & Lá chắn Anti-Nuke ───────────
+model SystemBackup {
+  id             String             @id @default(cuid())
+  guildId        String
+  kind           String             @default("FULL") // GUILD | BOT | FULL
+  trigger        String             @default("MANUAL") // MANUAL | SCHEDULED | PRE_RESTORE | ANTI_NUKE
+  name           String
+  description    String?
+  status         String             @default("COMPLETED") // CREATING | COMPLETED | FAILED
+  pinned         Boolean            @default(false)
+  checksum       String
+  sizeBytes      Int                @default(0)
+  summary        String             @default("{}")
+  payload        String             @default("{}")
+  sqliteFilePath String?
+  creatorId      String
+  creatorName    String
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  restores       BackupRestoreLog[]
+
+  @@index([guildId, kind, createdAt])
+  @@index([pinned, createdAt])
+  @@index([trigger, createdAt])
+}
+
+model BackupRestoreLog {
+  id          String        @id @default(cuid())
+  backupId    String?
+  backup      SystemBackup? @relation(fields: [backupId], references: [id], onDelete: SetNull)
+  guildId     String
+  kind        String        @default("FULL") // GUILD | BOT | FULL
+  mode        String        @default("SAFE_MERGE") // SAFE_MERGE | FULL_SYNC | SELECTIVE
+  status      String        @default("COMPLETED") // RUNNING | COMPLETED | PARTIAL | FAILED
+  preBackupId String?
+  remappedIds String        @default("{}")
+  report      String        @default("{}")
+  actorId     String
+  actorName   String
+  createdAt   DateTime      @default(now())
+  completedAt DateTime?
+
+  @@index([guildId, createdAt])
+  @@index([backupId])
+}
+
+model BackupPolicy {
+  id                       String    @id @default("global")
+  guildId                  String    @unique
+  autoBackupEnabled        Boolean   @default(true)
+  intervalHours            Int       @default(24)
+  retentionCount           Int       @default(15)
+  includeSqliteSnapshot    Boolean   @default(true)
+  preRestoreSnapshot       Boolean   @default(true)
+  antiNukeEnabled          Boolean   @default(true)
+  antiNukeMaxChannelDelete Int       @default(3)
+  antiNukeMaxRoleDelete    Int       @default(3)
+  antiNukeMaxBanKick       Int       @default(5)
+  antiNukeWindowSeconds    Int       @default(30)
+  antiNukeAction           String    @default("QUARANTINE") // ALERT_ONLY | QUARANTINE | QUARANTINE_AND_LOCKDOWN
+  whitelistedUserIds       String    @default("[]")
+  alertChannelId           String?
+  lastAutoBackupAt         DateTime?
+  nextAutoBackupAt         DateTime?
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+}
+
+// ── Hệ thống Phản hồi & Góp ý (Suggestion & Bug Report Forum) ────────────────
+model Suggestion {
+  id               String           @id @default(cuid())
+  guildId          String
+  type             String           @default("SUGGESTION") // SUGGESTION | BUG_REPORT | BALANCE
+  cluster          String           @default("Toàn Server")
+  title            String
+  content          String
+  authorId         String
+  authorName       String
+  authorAvatar     String?
+  minecraftName    String?
+  status           String           @default("PENDING") // PENDING | APPROVED | IMPLEMENTED | REJECTED
+  upvotes          Int              @default(0)
+  downvotes        Int              @default(0)
+  rewardExperience Int              @default(0)
+  rewardSpins      Int              @default(0)
+  rewardNote       String?
+  adminNote        String?
+  reviewerId       String?
+  reviewerName     String?
+  reviewedAt       DateTime?
+  discordChannelId String?
+  discordMessageId String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  votes            SuggestionVote[]
+
+  @@index([guildId, status, createdAt])
+  @@index([guildId, type, status])
+  @@index([authorId, createdAt])
+  @@index([upvotes, createdAt])
+}
+
+model SuggestionVote {
+  id           String     @id @default(cuid())
+  suggestionId String
+  suggestion   Suggestion @relation(fields: [suggestionId], references: [id], onDelete: Cascade)
+  userId       String
+  userName     String?
+  voteType     String     // UP | DOWN
+  createdAt    DateTime   @default(now())
+
+  @@unique([suggestionId, userId])
+  @@index([suggestionId, voteType])
+  @@index([userId])
+}
+
+// ── Trung tâm Sự kiện & Giftcode / Drop Code ────────────────────────────────
+model Giftcode {
+  id               String               @id @default(cuid())
+  guildId          String
+  code             String               @unique
+  title            String
+  description      String?
+  cluster          String               @default("Toàn Server")
+  maxUses          Int                  @default(50)
+  usedCount        Int                  @default(0)
+  rewardExperience Int                  @default(100)
+  rewardSpins      Int                  @default(0)
+  rewardCommand    String?
+  requiredRoleId   String?
+  minChatLevel     Int                  @default(0)
+  expiresAt        DateTime?
+  status           String               @default("ACTIVE") // ACTIVE | PAUSED | EXPIRED | DEPLETED
+  discordChannelId String?
+  discordMessageId String?
+  creatorId        String
+  creatorName      String
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+  redemptions      GiftcodeRedemption[]
+
+  @@index([guildId, status, createdAt])
+  @@index([code])
+  @@index([expiresAt])
+}
+
+model GiftcodeRedemption {
+  id                String   @id @default(cuid())
+  giftcodeId        String
+  giftcode          Giftcode @relation(fields: [giftcodeId], references: [id], onDelete: Cascade)
+  guildId           String
+  userId            String
+  userName          String
+  minecraftName     String
+  awardedExperience Int      @default(0)
+  awardedSpins      Int      @default(0)
+  redeemedAt        DateTime @default(now())
+
+  @@unique([giftcodeId, userId])
+  @@index([giftcodeId, redeemedAt])
+  @@index([guildId, userId, redeemedAt])
+}
+
+// ── Hệ thống Giveaway Cộng đồng (Quay thưởng tự động, Reroll, Đếm ngược) ─────
+model Giveaway {
+  id               String          @id @default(cuid())
+  guildId          String
+  title            String          // Tên phần thưởng (Prize)
+  description      String?         // Thể lệ / mô tả chi tiết
+  cluster          String          @default("Toàn Server")
+  winnerCount      Int             @default(1) // Số lượng người trúng giải
+  entriesCount     Int             @default(0) // Tổng số người đã bấm 🎉 tham gia
+  rewardExperience Int             @default(0) // EXP tự động cộng cho người trúng giải
+  rewardSpins      Int             @default(0) // Lượt quay tự động cộng cho người trúng
+  requiredRoleId   String?         // Yêu cầu có Role Discord này mới được bấm tham gia
+  minChatLevel     Int             @default(0) // Yêu cầu Level Chat tối thiểu để chống clone
+  bannerUrl        String?         // Ảnh banner / thumbnail minh họa phần thưởng
+  endsAt           DateTime        // Thời điểm kết thúc & tự động quay số
+  endedAt          DateTime?       // Thời điểm thực tế đã quay thưởng
+  status           String          @default("ACTIVE") // ACTIVE | ENDED | CANCELLED
+  winnerIds        String          @default("[]") // JSON mảng Discord User ID trúng giải
+  winnerNames      String          @default("[]") // JSON mảng tên người trúng giải
+  discordChannelId String?
+  discordMessageId String?
+  hostId           String
+  hostName         String
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+  entries          GiveawayEntry[]
+
+  @@index([status, endsAt])
+  @@index([guildId, status, createdAt])
+}
+
+model GiveawayEntry {
+  id         String   @id @default(cuid())
+  giveawayId String
+  giveaway   Giveaway @relation(fields: [giveawayId], references: [id], onDelete: Cascade)
+  guildId    String
+  userId     String
+  userName   String
+  isWinner   Boolean  @default(false)
+  enteredAt  DateTime @default(now())
+
+  @@unique([giveawayId, userId])
+  @@index([giveawayId, enteredAt])
+  @@index([userId])
+}
+
+// ── Hệ thống Mod Cấm & Tra Cứu Mod (Components V2 JDA-style) ────────────────
+model ModBlacklistEntry {
+  id         String   @id @default(cuid())
+  guildId    String   @default("global")
+  name       String   // Tên Mod / Client (VD: Meteor Client, KillAura, Litematica, Sodium)
+  aliases    String   @default("") // Từ khóa tìm kiếm phụ cách nhau bởi dấu phẩy
+  category   String   @default("HACK_CLIENT") // HACK_CLIENT | HACK_MODULE | MOD
+  status     String   @default("BANNED")      // BANNED | CONDITIONAL | ALLOWED
+  reason     String   // Lý do cấm hoặc điều kiện sử dụng
+  punishment String   @default("Ban 1–3 ngày tùy bằng chứng và mức độ.")
+  createdBy  String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([guildId, name])
+  @@index([guildId, status, category])
+}
+
+model ModBlacklistPanel {
+  id                String    @id @default(cuid())
+  guildId           String    @unique
+  brandTitle        String    @default("🛡️ LMANBER • MOD BLACKLIST")
+  headerSubtitle    String    @default("DANH SÁCH MOD / CLIENT")
+  policyBanSummary  String    @default("Ban 1–3 ngày tùy trường hợp và bằng chứng.")
+  policyNote        String    @default("Không tự động ban; nếu tên mod chưa có, hỏi Staff.")
+  footerBrand       String    @default("LMANBER")
+  accentColor       Int       @default(5793266)
+  rulesContent      String    @default("")
+  discordChannelId  String?
+  discordMessageId  String?
+  lastPublishedAt   DateTime?
+  updatedAt         DateTime  @updatedAt
+}
+
+
+
+

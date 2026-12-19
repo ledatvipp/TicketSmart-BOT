@@ -4,7 +4,6 @@ import Modal from './Modal.vue';
 import StButton from './StButton.vue';
 
 import { BannersAPI } from '../api/endpoints';
-import { normalizeImageUrl } from '../utils/safeContent';
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false }
@@ -19,7 +18,7 @@ async function loadBanners() {
   loading.value = true;
   try {
     const data = await BannersAPI.list();
-    banners.value = data.map((banner) => ({ ...banner, safeImageUrl: normalizeImageUrl(banner.imageUrl, { allowData: false, allowBlob: false }) })).filter((banner) => banner.safeImageUrl);
+    banners.value = data;
   } catch (err) {
     console.error('Failed to fetch banners:', err);
   } finally {
@@ -71,10 +70,10 @@ function formatDate(dateStr) {
         v-for="b in banners" 
         :key="b.id" 
         class="gallery-card"
-        @click="selectBanner(b.safeImageUrl)"
+        @click="selectBanner(b.imageUrl)"
       >
         <div class="image-wrapper">
-          <img :src="b.safeImageUrl" alt="" loading="lazy" />
+          <img :src="b.imageUrl" alt="" loading="lazy" />
           <div class="hover-overlay">
             <span class="material-symbols-outlined select-icon">check_circle</span>
             <span class="select-text">Chọn ảnh này</span>

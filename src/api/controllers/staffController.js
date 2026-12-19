@@ -1,11 +1,13 @@
 import { prisma } from '../../lib/db.js';
-import { emit, disconnectStaff } from '../../lib/realtime.js';
+import { emit, disconnectStaff, getIo } from '../../lib/realtime.js';
 import { logAudit } from '../../lib/audit.js';
 import { revokeAllRefreshTokens } from '../middleware/auth.js';
+import { calculateTicketSLA } from '../../services/slaService.js';
 import {
   STAFF_ROLES,
   actorFromRequest,
   mergeWhereWithTicketScope,
+  normalizePermissionName,
   safeStaff,
   serializeAllowedOptions,
 } from '../security/policy.js';
@@ -24,21 +26,25 @@ function normalizePermissions(value) {
   const entries = Object.entries(parsed);
   if (entries.length > 80) throw new ValidationError('Không được cấu hình quá 80 permission');
   const normalized = {};
-  for (const [key, allowed] of entries) {
-    if (!/^[A-Za-z][A-Za-z0-9.*_-]{1,79}$/.test(key)) throw new ValidationError(`Permission không hợp lệ: ${key}`);
-    if (typeof allowed !== 'boolean') throw new ValidationError(`Permission ${key} phải là boolean`);
+  for (const [rawKey, allowed] of entries) {
+    if (!/^[A-Za-z][A-Za-z0-9.*_-]{1,79}$/.test(rawKey)) throw new ValidationError(`Permission không hợp lệ: ${rawKey}`);
+    if (typeof allowed !== 'boolean') throw new ValidationError(`Permission ${rawKey} phải là boolean`);
+    const key = normalizePermissionName(rawKey);
+    if (!key) throw new ValidationError(`Permission không được hỗ trợ: ${rawKey}`);
     normalized[key] = allowed;
   }
   return normalized;
 }
 
-async function normalizeAllowedOptions(value, tx = prisma) {
-  if (value === undefined) return undefined;
-  const ids = cleanStringArray(value, { maxItems: 100, maxLength: 128 });
-  if (ids.length === 0 || ids.includes('*')) return '';
+async function normalizeAllowedOptions(value, allOptions, tx = prisma) {
+  if (value === undefined && allOptions === undefined) return undefined;
+  if (allOptions === true) return '';
+  const ids = cleanStringArray(value ?? [], { maxItems: 100, maxLength: 128 });
+  if (ids.includes('*')) return ''; // backward compatibility for older API clients
+  if (ids.length === 0) return serializeAllowedOptions([], { allOptions: false });
   const count = await tx.option.count({ where: { id: { in: ids } } });
   if (count !== ids.length) throw new ValidationError('allowedOptions chứa option không tồn tại');
-  return serializeAllowedOptions(ids);
+  return serializeAllowedOptions(ids, { allOptions: false });
 }
 
 function staffPayload(staff) {
@@ -60,7 +66,7 @@ export async function addStaff(req, res, next) {
     const avatar = cleanHttpUrl(req.body?.avatar, { allowHttp: false, nullable: true });
     const role = cleanEnum(String(req.body?.role || 'MOD').toUpperCase(), STAFF_ROLES, 'Role');
     const permissions = normalizePermissions(req.body?.permissions);
-    const allowedOptions = await normalizeAllowedOptions(req.body?.allowedOptions);
+    const allowedOptions = await normalizeAllowedOptions(req.body?.allowedOptions, req.body?.allOptions);
 
     const staff = await prisma.$transaction(async (tx) => {
       const existing = await tx.staff.findUnique({ where: { discordId } });
@@ -94,7 +100,7 @@ export async function updateStaffRole(req, res, next) {
     const discordId = cleanDiscordId(req.params.discordId);
     const role = req.body?.role === undefined ? undefined : cleanEnum(String(req.body.role).toUpperCase(), STAFF_ROLES, 'Role');
     const permissions = req.body?.permissions === undefined ? undefined : normalizePermissions(req.body.permissions);
-    const allowedOptions = await normalizeAllowedOptions(req.body?.allowedOptions);
+    const allowedOptions = await normalizeAllowedOptions(req.body?.allowedOptions, req.body?.allOptions);
     if (role === undefined && permissions === undefined && allowedOptions === undefined) throw new ValidationError('Không có thay đổi nào');
     if (req.authKind !== 'bot' && req.user.discordId === discordId && role && role !== 'ADMIN') {
       throw new ValidationError('Không thể tự giảm role ADMIN của mình');
@@ -198,3 +204,150 @@ export async function getLeaderboard(req, res, next) {
     res.json({ success: true, data: { leaderboard, period: { start: startOfMonth.toISOString(), end: endOfMonth.toISOString(), month: now.getMonth() + 1, year: now.getFullYear() } } });
   } catch (error) { next(error); }
 }
+
+export async function getStaffMetrics(req, res, next) {
+  try {
+    const range = String(req.query.range || '30d').toLowerCase();
+    const guildId = req.query.guildId ? cleanString(req.query.guildId, { max: 64 }) : undefined;
+
+    let since = null;
+    const now = new Date();
+    if (range === '7d') {
+      since = new Date(now.getTime() - 7 * 24 * 60 * 60_000);
+    } else if (range === '90d') {
+      since = new Date(now.getTime() - 90 * 24 * 60 * 60_000);
+    } else if (range === 'all') {
+      since = null;
+    } else {
+      // default 30d
+      since = new Date(now.getTime() - 30 * 24 * 60 * 60_000);
+    }
+
+    const targetGuildId = guildId || process.env.GUILD_ID;
+    const [staffMembers, config] = await Promise.all([
+      prisma.staff.findMany({ orderBy: [{ role: 'asc' }, { addedAt: 'asc' }] }),
+      targetGuildId
+        ? prisma.guildConfig.findUnique({ where: { guildId: targetGuildId } }).catch(() => null)
+            .then((cfg) => cfg ?? prisma.guildConfig.findFirst().catch(() => null))
+        : prisma.guildConfig.findFirst().catch(() => null),
+    ]);
+
+    const staffDiscordIds = staffMembers.map((s) => s.discordId).filter(Boolean);
+    if (staffDiscordIds.length === 0) {
+      return res.json({ success: true, data: [] });
+    }
+
+    // Single query batching (NBP-05-01) for all tickets belonging to all staff
+    const ticketWhere = {
+      claimerId: { in: staffDiscordIds },
+      OR: [
+        { status: { in: ['open', 'claimed'] } },
+        { status: 'closed', ...(since ? { closedAt: { gte: since } } : {}) },
+      ],
+    };
+
+    const tickets = await prisma.ticket.findMany({
+      where: mergeWhereWithTicketScope(ticketWhere, req.user),
+      take: 20_000,
+      orderBy: { openedAt: 'desc' },
+      include: {
+        option: {
+          select: {
+            id: true,
+            slaResponseMinutes: true,
+            slaResolutionMinutes: true,
+          },
+        },
+      },
+    });
+
+    // In-memory grouping O(N)
+    const ticketsByStaff = new Map();
+    for (const ticket of tickets) {
+      if (!ticket.claimerId) continue;
+      if (!ticketsByStaff.has(ticket.claimerId)) {
+        ticketsByStaff.set(ticket.claimerId, []);
+      }
+      ticketsByStaff.get(ticket.claimerId).push(ticket);
+    }
+
+    let io = null;
+    try {
+      io = getIo();
+    } catch (_) {}
+
+    const metrics = staffMembers.map((s) => {
+      const staffTickets = ticketsByStaff.get(s.discordId) || [];
+      const activeTickets = staffTickets.filter((t) => t.status === 'open' || t.status === 'claimed').length;
+      const closedTickets = staffTickets.filter((t) => t.status === 'closed').length;
+
+      const responseTimes = [];
+      const resolutionTimes = [];
+      let compliantCount = 0;
+
+      for (const ticket of staffTickets) {
+        const sla = calculateTicketSLA(ticket, ticket.option, config);
+        if (!sla.isBreached) compliantCount += 1;
+
+        if (ticket.firstResponseAt && ticket.openedAt) {
+          const frMs = new Date(ticket.firstResponseAt).getTime();
+          const opMs = new Date(ticket.openedAt).getTime();
+          if (Number.isFinite(frMs) && Number.isFinite(opMs)) {
+            const diff = (frMs - opMs) / 60_000;
+            if (diff >= 0 && Number.isFinite(diff)) responseTimes.push(diff);
+          }
+        }
+
+        if (ticket.closedAt && ticket.openedAt) {
+          const clMs = new Date(ticket.closedAt).getTime();
+          const opMs = new Date(ticket.openedAt).getTime();
+          if (Number.isFinite(clMs) && Number.isFinite(opMs)) {
+            const diff = (clMs - opMs) / 60_000;
+            if (diff >= 0 && Number.isFinite(diff)) resolutionTimes.push(diff);
+          }
+        }
+      }
+
+      const rawAvgResp = responseTimes.length > 0
+        ? Math.round(responseTimes.reduce((acc, v) => acc + v, 0) / responseTimes.length)
+        : 0;
+
+      const rawAvgRes = resolutionTimes.length > 0
+        ? Math.round(resolutionTimes.reduce((acc, v) => acc + v, 0) / resolutionTimes.length)
+        : 0;
+
+      const avgResponseTimeMinutes = Number.isFinite(rawAvgResp) ? rawAvgResp : 0;
+      const avgResolutionTimeMinutes = Number.isFinite(rawAvgRes) ? rawAvgRes : 0;
+
+      const slaComplianceRate = staffTickets.length > 0
+        ? Math.round((compliantCount / staffTickets.length) * 1000) / 10
+        : 100;
+
+      const isOnline = Boolean(io?.sockets?.adapter?.rooms?.get(`staff:${s.discordId}`)?.size > 0);
+      let shiftStatus = 'offline';
+      if (isOnline) {
+        shiftStatus = activeTickets >= 5 ? 'busy' : 'active';
+      } else if (activeTickets > 0) {
+        shiftStatus = 'busy';
+      } else {
+        shiftStatus = 'offline';
+      }
+
+      return {
+        staffId: s.id,
+        discordId: s.discordId,
+        displayName: s.username,
+        role: s.role,
+        activeTickets,
+        closedTickets,
+        avgResponseTimeMinutes,
+        avgResolutionTimeMinutes,
+        slaComplianceRate,
+        shiftStatus,
+      };
+    });
+
+    res.json({ success: true, data: metrics });
+  } catch (error) { next(error); }
+}
+

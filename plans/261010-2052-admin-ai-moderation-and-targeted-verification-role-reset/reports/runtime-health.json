@@ -1,0 +1,11 @@
+{
+  "healthHttpStatus": 200,
+  "health": {
+    "success": true,
+    "db": "ok",
+    "version": "7.3.5"
+  },
+  "port": 25555,
+  "botReadyLogged": true,
+  "observedAt": "2026-10-10T14:53:24.702Z"
+}

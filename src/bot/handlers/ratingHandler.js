@@ -38,18 +38,18 @@ export async function sendRatingDM(client, ticket, resolution = {}) {
 
     const embed = new EmbedBuilder()
       .setColor(Colors.Gold)
-      .setTitle(`⭐ Đánh giá Ticket #${String(ticket.ticketNum).padStart(4, '0')}`)
+      .setTitle(`⭐ Bạn hài lòng với lần hỗ trợ này?`)
       .setDescription(
-        `Ticket của bạn đã được xử lý${staffName ? ` bởi **${staffName}**` : ''}.\n` +
-        `Bạn đánh giá trải nghiệm hỗ trợ này thế nào?`
+        `Ticket **#${String(ticket.ticketNum).padStart(4, '0')}** đã được xử lý${staffName ? ` bởi **${staffName}**` : ''}.\nChọn từ **1 đến 5 sao** bên dưới.`
       )
-      .setFooter({ text: 'Bấm số sao tương ứng — feedback giúp chúng tôi cải thiện!' });
+      .setFooter({ text: 'Cảm ơn bạn đã giúp chúng tôi cải thiện!' });
 
     const row = new ActionRowBuilder().addComponents(
       [1, 2, 3, 4, 5].map((s) =>
         new ButtonBuilder()
           .setCustomId(`rate:${ticket.id}:${s}`)
-          .setLabel('⭐'.repeat(s))
+          .setLabel(`${s} sao`)
+          .setEmoji('⭐')
           .setStyle(s >= 4 ? ButtonStyle.Success : s >= 3 ? ButtonStyle.Primary : ButtonStyle.Secondary),
       )
     );
@@ -79,7 +79,7 @@ export async function handleRatingButton(interaction) {
     const embed = new EmbedBuilder()
       .setColor(Colors.Green)
       .setTitle('✅ Cảm ơn bạn đã đánh giá!')
-      .setDescription(`Bạn đã rate: ${'⭐'.repeat(score)}${'☆'.repeat(5 - score)}\n\nFeedback giúp chúng tôi cải thiện chất lượng hỗ trợ!`);
+      .setDescription(`${'⭐'.repeat(score)}${'☆'.repeat(5 - score)} · **${score}/5**\nÝ kiến của bạn giúp chúng tôi hỗ trợ tốt hơn.`);
 
     await interaction.update({ embeds: [embed], components: [] }).catch(() => {});
   } catch (err) {

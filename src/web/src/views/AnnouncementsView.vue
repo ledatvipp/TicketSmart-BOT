@@ -5,12 +5,9 @@ import { useToast } from '../stores/toast';
 import StButton from '../components/StButton.vue';
 import DiscordEmbedPreview from '../components/DiscordEmbedPreview.vue';
 import ImageGalleryModal from '../components/ImageGalleryModal.vue';
-import { getGeneratedBannerDataUrl, hasGeneratedBanner as checkGeneratedBanner } from '../utils/generatedBannerCache';
-import { isSupportedImageFile, normalizeImageUrl } from '../utils/safeContent';
 
 const toast = useToast();
 const sending = ref(false);
-const safeImage = (value) => normalizeImageUrl(value);
 
 const hasGeneratedBanner = ref(false);
 const isDraggingImage = ref(false);
@@ -67,12 +64,12 @@ function setNoColor() {
   form.value.color = 'none';
 }
 
-onMounted(async () => {
-  hasGeneratedBanner.value = await checkGeneratedBanner();
+onMounted(() => {
+  hasGeneratedBanner.value = !!localStorage.getItem('last_generated_banner');
 });
 
-async function useGeneratedBanner() {
-  const data = await getGeneratedBannerDataUrl();
+function useGeneratedBanner() {
+  const data = localStorage.getItem('last_generated_banner');
   if (data) {
     form.value.imageFile = data;
     form.value.image = ''; // Clear URL if using file
@@ -91,8 +88,12 @@ function handleFileSelect(e, key) {
 
 function processFile(file, key) {
   if (!file) return;
-  if (!isSupportedImageFile(file)) {
-    toast.error('Chỉ hỗ trợ PNG, JPEG, GIF hoặc WebP tối đa 5 MB');
+  if (!file.type.startsWith('image/')) {
+    toast.error('Vui lòng chọn tệp hình ảnh (.png, .jpg, .gif, .webp)');
+    return;
+  }
+  if (file.size > 8 * 1024 * 1024) {
+    toast.error('Ảnh phải nhỏ hơn 8MB');
     return;
   }
   const reader = new FileReader();
@@ -225,7 +226,7 @@ async function send() {
             />
             
             <div v-if="form.thumbnailFile" class="uploaded-preview-container" @click.stop>
-              <img :src="safeImage(form.thumbnailFile)" class="uploaded-thumb" />
+              <img :src="form.thumbnailFile" class="uploaded-thumb" />
               <div class="uploaded-actions">
                 <span class="file-info-text">Ảnh đã chọn (Local)</span>
                 <button type="button" class="btn-remove-file" @click="removeFile('thumbnailFile')">
@@ -280,7 +281,7 @@ async function send() {
             />
             
             <div v-if="form.imageFile" class="uploaded-preview-container" @click.stop>
-              <img :src="safeImage(form.imageFile)" class="uploaded-thumb" />
+              <img :src="form.imageFile" class="uploaded-thumb" />
               <div class="uploaded-actions">
                 <span class="file-info-text">Ảnh đã chọn (Local)</span>
                 <button type="button" class="btn-remove-file" @click="removeFile('imageFile')">
@@ -347,7 +348,7 @@ async function send() {
             />
             
             <div v-if="form.authorIconFile" class="uploaded-preview-container" @click.stop>
-              <img :src="safeImage(form.authorIconFile)" class="uploaded-thumb" style="border-radius: 50%; width: 50px; height: 50px; object-fit: cover;" />
+              <img :src="form.authorIconFile" class="uploaded-thumb" style="border-radius: 50%; width: 50px; height: 50px; object-fit: cover;" />
               <div class="uploaded-actions">
                 <span class="file-info-text">Ảnh đã chọn (Local)</span>
                 <button type="button" class="btn-remove-file" @click="removeFile('authorIconFile')">
@@ -391,7 +392,7 @@ async function send() {
             />
             
             <div v-if="form.footerIconFile" class="uploaded-preview-container" @click.stop>
-              <img :src="safeImage(form.footerIconFile)" class="uploaded-thumb" style="border-radius: 50%; width: 50px; height: 50px; object-fit: cover;" />
+              <img :src="form.footerIconFile" class="uploaded-thumb" style="border-radius: 50%; width: 50px; height: 50px; object-fit: cover;" />
               <div class="uploaded-actions">
                 <span class="file-info-text">Ảnh đã chọn (Local)</span>
                 <button type="button" class="btn-remove-file" @click="removeFile('footerIconFile')">
@@ -435,8 +436,8 @@ async function send() {
       </div>
 
       <div v-if="form.mode === 'container'" class="container-preview" :class="{ colored: form.color !== 'none' }" :style="{ borderLeftColor: form.color !== 'none' ? form.color : 'transparent' }">
-        <img v-if="safeImage(form.authorIconFile || form.authorIcon)" :src="safeImage(form.authorIconFile || form.authorIcon)" alt="" style="margin-bottom: 8px; border-radius: 4px; max-height: 80px; object-fit: contain;" />
-        <img v-if="safeImage(form.imageFile || form.image)" :src="safeImage(form.imageFile || form.image)" alt="" />
+        <img v-if="form.authorIconFile || form.authorIcon" :src="form.authorIconFile || form.authorIcon" alt="" style="margin-bottom: 8px; border-radius: 4px; max-height: 80px; object-fit: contain;" />
+        <img v-if="form.imageFile || form.image" :src="form.imageFile || form.image" alt="" />
         <div v-if="form.imageFile || form.image" class="container-divider"></div>
         
         <!-- Section layout with thumbnail accessory if thumbnail exists -->
@@ -445,7 +446,7 @@ async function send() {
             <h2 v-if="form.title">{{ form.title }}</h2>
             <p v-if="form.description">{{ form.description }}</p>
           </div>
-          <img :src="safeImage(form.thumbnailFile || form.thumbnail)" class="container-thumbnail-preview" />
+          <img :src="form.thumbnailFile || form.thumbnail" class="container-thumbnail-preview" />
         </div>
         
         <template v-else>
@@ -453,7 +454,7 @@ async function send() {
           <p v-if="form.description">{{ form.description }}</p>
         </template>
         
-        <img v-if="safeImage(form.footerIconFile || form.footerIcon)" :src="safeImage(form.footerIconFile || form.footerIcon)" alt="" style="margin-top: 8px; border-radius: 4px; max-height: 60px; object-fit: contain;" />
+        <img v-if="form.footerIconFile || form.footerIcon" :src="form.footerIconFile || form.footerIcon" alt="" style="margin-top: 8px; border-radius: 4px; max-height: 60px; object-fit: contain;" />
         <div v-if="form.footer" class="container-divider"></div>
         <small v-if="form.footer">{{ form.footer }}</small>
       </div>

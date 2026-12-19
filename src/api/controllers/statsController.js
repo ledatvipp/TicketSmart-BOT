@@ -2,6 +2,7 @@ import { prisma } from '../../lib/db.js';
 import { mergeWhereWithTicketScope, ticketScopeForUser } from '../security/policy.js';
 import { cleanDate, cleanEnum, cleanInteger, safeCsvCell } from '../security/validation.js';
 import { summarizeTicketMoves } from '../../tickets/ticketMovePolicy.js';
+import { getSlaAnalytics } from '../../services/slaService.js';
 
 const TICKET_STATUSES = ['open', 'claimed', 'closed'];
 
@@ -225,6 +226,29 @@ export async function exportCsv(req, res, next) {
     res.setHeader('Content-Disposition', `attachment; filename="tickets-${new Date().toISOString().slice(0, 10)}.csv"`);
     res.setHeader('Cache-Control', 'no-store');
     res.send(`\uFEFF${csv}`);
+  } catch (error) { next(error); }
+}
+
+export async function getSlaStats(req, res, next) {
+  try {
+    const days = req.query.days ? cleanInteger(req.query.days, { min: 1, max: 365, fallback: 30 }) : 30;
+    const startDate = cleanDate(req.query.startDate || req.query.dateFrom, 'Ngày bắt đầu');
+    const endDate = cleanDate(req.query.endDate || req.query.dateTo, 'Ngày kết thúc');
+    const optionId = req.query.optionId ? String(req.query.optionId).trim() : undefined;
+    const clusterKey = req.query.clusterKey || req.query.clusterId ? String(req.query.clusterKey || req.query.clusterId).trim() : undefined;
+    const guildId = req.query.guildId ? String(req.query.guildId).trim() : undefined;
+
+    const analytics = await getSlaAnalytics({
+      days,
+      startDate,
+      endDate,
+      optionId,
+      clusterKey,
+      guildId,
+      user: req.user,
+    });
+
+    res.json({ success: true, data: analytics });
   } catch (error) { next(error); }
 }
 

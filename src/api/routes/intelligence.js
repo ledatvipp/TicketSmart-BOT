@@ -4,6 +4,7 @@ import {
   getDetectionForBot, createActionExecution, intelligenceOverview, listDetections,
   listActionExecutions, reviewFeedback, getConversationForBot, upsertConversationForBot,
   clearConversationForBot, listConversations, approvedTrainingExamplesForBot,
+  botAdminAssist, botWatchdogClassify,
 } from '../controllers/intelligenceController.js';
 import { requireBotSecret } from '../middleware/botAuth.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -20,6 +21,8 @@ router.get('/training-examples/bot', requireBotSecret, approvedTrainingExamplesF
 router.get('/conversations/context', requireBotSecret, getConversationForBot);
 router.post('/conversations/context', requireBotSecret, upsertConversationForBot);
 router.delete('/conversations/context', requireBotSecret, clearConversationForBot);
+router.post('/bot/admin-assist', requireBotSecret, botAdminAssist);
+router.post('/bot/watchdog-classify', requireBotSecret, botWatchdogClassify);
 
 router.get('/overview', requireAuth, requirePermission('intelligence.view'), intelligenceOverview);
 router.get('/detections', requireAuth, requirePermission('intelligence.view'), listDetections);
@@ -27,3 +30,4 @@ router.get('/actions', requireAuth, requirePermission('intelligence.view'), list
 router.get('/conversations', requireAuth, requirePermission('intelligence.view'), listConversations);
 router.patch('/feedback/:id', requireAuth, requirePermission('intelligence.review'), reviewFeedback);
 export default router;
+

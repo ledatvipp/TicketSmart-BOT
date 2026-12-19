@@ -3,20 +3,38 @@
 // Gọi Backend API qua axios, tự attach X-Bot-Secret header, cache config
 // ========================
 
+import http from 'http';
+import https from 'https';
 import axios from 'axios';
 import logger from './logger.js';
+import { normalizeChatLevelConfig } from '../../services/chatLevelService.js';
 
-const PORT = process.env.PORT || 3001;
+const PORT = Number(process.env.PORT || process.env.SERVER_PORT || 3001);
 const API_URL = process.env.API_URL || `http://localhost:${PORT}`;
+
+const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 32, keepAliveMsecs: 30_000 });
+const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 32, keepAliveMsecs: 30_000 });
 
 const apiClient = axios.create({
   baseURL: API_URL,
   timeout: 10000,
+  httpAgent,
+  httpsAgent,
   headers: {
     'Content-Type': 'application/json',
     ...(process.env.BOT_API_SECRET ? { 'X-Bot-Secret': process.env.BOT_API_SECRET } : {}),
   },
 });
+
+apiClient.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error.response?.data?.message) {
+      error.message = error.response.data.message;
+    }
+    return Promise.reject(error);
+  }
+);
 
 // ========================
 // Cache Config
@@ -40,7 +58,11 @@ export async function loadConfig() {
       const response = await apiClient.get('/api/config');
       // An invalidated request must not publish or return an outdated config.
       if (generation !== configGeneration) return getConfig();
-      configCache = response.data;
+      const responseConfig = response.data;
+      configCache = responseConfig?.data?.chatLevelConfig
+        ? { ...responseConfig, data: { ...responseConfig.data,
+          chatLevelConfig: normalizeChatLevelConfig(responseConfig.data.chatLevelConfig) } }
+        : responseConfig;
       configLastFetch = Date.now();
       configLastError = null;
       configRetryAfter = 0;
@@ -79,6 +101,8 @@ export function clearConfigCache() {
   configLastFetch = 0;
   configLastError = null;
   configRetryAfter = 0;
+  clearOptionsCache();
+  clearStaffCache();
 }
 
 // ========================
@@ -89,8 +113,8 @@ export async function getChatLevelProfile(userId) {
   return response.data.data;
 }
 
-export async function getChatLeaderboard(limit = 10) {
-  const response = await apiClient.get('/api/chat-levels/leaderboard', { params: { limit } });
+export async function getChatLeaderboard(limit = 10, period = 'all') {
+  const response = await apiClient.get('/api/chat-levels/leaderboard', { params: { limit, period } });
   return response.data.data || [];
 }
 
@@ -104,18 +128,50 @@ export async function getChatRewardGrants(userId, limit = 20) {
   return response.data.data || [];
 }
 
+export async function getChatGameLeaderboard(limit = 10) {
+  const response = await apiClient.get('/api/chat-games/leaderboard', { params: { limit } });
+  return response.data.data || [];
+}
+
+export async function getChatGameProfile(userId) {
+  const response = await apiClient.get(`/api/chat-games/profiles/${encodeURIComponent(userId)}`);
+  return response.data.data || null;
+}
+
+export async function updateChatGamesConfig(config) {
+  const response = await apiClient.patch('/api/chat-games/config', config);
+  clearConfigCache();
+  return response.data.data;
+}
+
 // ========================
 // Options
 // ========================
-export async function getOptions() {
+let optionsCache = null;
+let optionsFetchedAt = 0;
+const OPTIONS_TTL = 30_000;
+
+export async function getOptions({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && optionsCache && now - optionsFetchedAt < OPTIONS_TTL) {
+    return optionsCache;
+  }
   try {
     const response = await apiClient.get('/api/options');
     const allOptions = response.data.data || [];
-    return allOptions.filter((opt) => opt.isActive);
+    optionsCache = allOptions.filter((opt) => opt.isActive);
+    optionsFetchedAt = now;
+    return optionsCache;
   } catch (error) {
+    if (optionsCache) return optionsCache;
     logger.error('Lỗi lấy options:', error.message);
     throw error;
   }
+}
+
+export function clearOptionsCache() {
+  optionsCache = null;
+  optionsFetchedAt = 0;
 }
 
 /** Includes inactive rows for ownership checks such as category cleanup. */
@@ -153,14 +209,31 @@ export async function getAllClusters() {
 // ========================
 // Staff
 // ========================
-export async function getStaff() {
+let staffCache = null;
+let staffFetchedAt = 0;
+const STAFF_TTL = 30_000;
+
+export async function getStaff({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && staffCache && now - staffFetchedAt < STAFF_TTL) {
+    return staffCache;
+  }
   try {
     const response = await apiClient.get('/api/staff');
-    return response.data.data || [];
+    staffCache = response.data.data || [];
+    staffFetchedAt = now;
+    return staffCache;
   } catch (error) {
+    if (force) throw error;
+    if (staffCache) return staffCache;
     logger.error('Lỗi lấy danh sách staff:', error.message);
     return [];
   }
+}
+
+export function clearStaffCache() {
+  staffCache = null;
+  staffFetchedAt = 0;
 }
 
 
@@ -175,6 +248,9 @@ export async function createTicket(ticketData) {
     logger.ticket('TẠO', response.data.data?.ticketNum, `bởi ${ticketData.creatorName}`);
     return response.data;
   } catch (error) {
+    if (error.response?.data?.message) {
+      error.message = error.response.data.message;
+    }
     logger.error('Lỗi tạo ticket:', error.message);
     throw error;
   }
@@ -251,6 +327,30 @@ export async function closeTicket(channelId, closedById, closedByName, payload =
     throw error;
   }
 }
+
+/** Assign ticket by channel. PATCH /api/tickets/by-channel/:channelId/assign */
+export async function assignTicketByChannel(channelId, discordId, actor = null) {
+  try {
+    const headers = actor ? { 'X-Bot-Actor': JSON.stringify(actor) } : undefined;
+    const response = await apiClient.patch(`/api/tickets/by-channel/${channelId}/assign`, { discordId }, { headers });
+    return response.data;
+  } catch (error) {
+    logger.error('Lỗi assignTicketByChannel:', error.message);
+    throw error;
+  }
+}
+
+/** Get staff operational metrics. GET /api/staff/metrics */
+export async function getStaffMetrics(params = {}) {
+  try {
+    const response = await apiClient.get('/api/staff/metrics', { params });
+    return response.data?.data || [];
+  } catch (error) {
+    logger.warn('Lỗi getStaffMetrics:', error.message);
+    throw error;
+  }
+}
+
 
 
 /** Cập nhật trạng thái workflow/panel/AI của ticket theo channelId. */
@@ -338,10 +438,10 @@ export async function getApprovedTrainingExamples() {
   }
 }
 
-export async function getSmartConversation({ guildId, channelId, userId, limit = 6 }) {
+export async function getSmartConversation({ guildId, channelId, userId, purpose = 'support', limit = 6 }) {
   try {
     const response = await apiClient.get('/api/intelligence/conversations/context', {
-      params: { guildId, channelId, userId, limit },
+      params: { guildId, channelId, userId, purpose, limit },
     });
     return response.data.data || null;
   } catch (error) {
@@ -413,10 +513,18 @@ export async function searchSmartFaqs(terms = []) {
 }
 
 
-export async function searchKnowledgeBase(query, { limit = 3, threshold = 0.3, embeddings = true, clusterKey = null } = {}) {
+export async function searchKnowledgeBase(query, { limit = 3, threshold = 0.3, embeddings = true, clusterKey = null, formData = null, optionId = null } = {}) {
   try {
     const response = await apiClient.get('/api/knowledge/bot/search', {
-      params: { q: query, limit, threshold, embeddings, clusterKey },
+      params: {
+        q: query,
+        limit,
+        threshold,
+        embeddings,
+        clusterKey,
+        formData: typeof formData === 'object' && formData !== null ? JSON.stringify(formData) : formData,
+        optionId,
+      },
     });
     return response.data.data || { results: [], embeddingUsed: false };
   } catch (error) {

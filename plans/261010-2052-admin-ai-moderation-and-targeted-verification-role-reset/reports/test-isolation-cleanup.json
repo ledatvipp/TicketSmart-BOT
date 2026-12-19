@@ -1,0 +1,24 @@
+{
+  "Meeting": {
+    "before": 44,
+    "after": 44
+  },
+  "Changelog": {
+    "before": 33,
+    "after": 33
+  },
+  "MeetingAttendee": {
+    "before": 67,
+    "after": 67
+  },
+  "ChatLevelProfile": {
+    "before": 0,
+    "after": 0
+  },
+  "ChatGamePlayerStat": {
+    "before": 0,
+    "after": 0
+  },
+  "originalMeetingsPreserved": true,
+  "originalChangelogsPreserved": true
+}

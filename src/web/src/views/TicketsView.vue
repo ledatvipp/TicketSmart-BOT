@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { useTickets } from '../stores/tickets';
 import { useToast } from '../stores/toast';
 import { useAuth } from '../stores/auth';
-import { TicketsAPI, ClustersAPI } from '../api/endpoints';
+import { TicketsAPI } from '../api/endpoints';
 import StButton from '../components/StButton.vue';
 
 const store = useTickets();
@@ -12,10 +12,6 @@ const toast = useToast();
 const auth = useAuth();
 const route = useRoute();
 const router = useRouter();
-const clusters = ref([]);
-const canClaim = computed(() => auth.hasPermission('ticket.claim'));
-const canClose = computed(() => auth.hasPermission('ticket.close'));
-const canBulk = computed(() => auth.hasPermission('ticket.bulk'));
 
 const STATUS_LABEL = { open: 'Mở', claimed: 'Xử lý', closed: 'Đóng' };
 const STATUS_BADGE = { open: 'badge-green', claimed: 'badge-yellow', closed: 'badge-gray' };
@@ -24,8 +20,7 @@ const PRIORITY_BADGE = { urgent: 'badge-red', high: 'badge-orange', normal: 'bad
 const pad4 = (n) => String(n).padStart(4, '0');
 
 // ─── URL Sync ───────────────────────────────────────────────────────────
-onMounted(async () => {
-  clusters.value = await ClustersAPI.list({ active: true }).catch(() => []);
+onMounted(() => {
   store.syncFromUrl(route.query);
   store.fetch();
   store.bindRealtime();
@@ -51,14 +46,18 @@ watch(searchInput, (v) => {
 
 // ─── Quick filter chips ─────────────────────────────────────────────────
 const chips = computed(() => [
-  { key: 'all',    label: 'Tất cả',     match: !activeChip.value },
-  { key: 'mine',   label: 'Của tôi',    match: store.filters.mineOnly },
-  { key: 'open',   label: 'Đang mở',    match: store.filters.status === 'open' && !store.filters.mineOnly },
-  { key: 'urgent', label: 'Khẩn',       match: store.filters.priority === 'urgent' },
-  { key: 'stale',  label: 'Cũ 24h+',    match: store.filters.staleHours === '24' },
+  { key: 'all',      label: 'Tất cả',        match: !activeChip.value },
+  { key: 'mine',     label: 'Của tôi',       match: store.filters.mineOnly },
+  { key: 'open',     label: 'Đang mở',       match: store.filters.status === 'open' && !store.filters.mineOnly },
+  { key: 'breached', label: '🚨 Vi phạm SLA', match: store.filters.slaStatus === 'breached' },
+  { key: 'warning',  label: '⚠️ Sắp quá hạn', match: store.filters.slaStatus === 'warning' },
+  { key: 'urgent',   label: 'Khẩn',          match: store.filters.priority === 'urgent' },
+  { key: 'stale',    label: 'Cũ 24h+',       match: store.filters.staleHours === '24' },
 ]);
 
 const activeChip = computed(() => {
+  if (store.filters.slaStatus === 'breached') return 'breached';
+  if (store.filters.slaStatus === 'warning') return 'warning';
   if (store.filters.mineOnly) return 'mine';
   if (store.filters.priority === 'urgent') return 'urgent';
   if (store.filters.staleHours === '24') return 'stale';
@@ -70,13 +69,15 @@ function applyChip(key) {
   // Reset rồi apply
   store.filters = {
     status: '', type: '', priority: '', search: store.filters.search, tag: '',
-    creatorId: '', claimerId: '', optionId: '', clusterKey: '',
+    creatorId: '', claimerId: '', optionId: '', slaStatus: '',
     mineOnly: false, staleHours: '', sortBy: 'openedAt', sortDir: 'desc',
   };
-  if (key === 'mine')   store.filters.mineOnly = true;
-  if (key === 'open')   store.filters.status = 'open';
-  if (key === 'urgent') store.filters.priority = 'urgent';
-  if (key === 'stale')  store.filters.staleHours = '24';
+  if (key === 'mine')     store.filters.mineOnly = true;
+  if (key === 'open')     store.filters.status = 'open';
+  if (key === 'breached') store.filters.slaStatus = 'breached';
+  if (key === 'warning')  store.filters.slaStatus = 'warning';
+  if (key === 'urgent')   store.filters.priority = 'urgent';
+  if (key === 'stale')    store.filters.staleHours = '24';
   store.pagination.page = 1;
   store.fetch();
 }
@@ -89,7 +90,6 @@ function sortIcon(col) {
 
 // ─── Actions ────────────────────────────────────────────────────────────
 async function closeTicket(t) {
-  if (!canClose.value) return;
   if (!confirm(`Đóng ticket #${pad4(t.ticketNum)}?`)) return;
   try {
     await TicketsAPI.close(t.id);
@@ -100,9 +100,8 @@ async function closeTicket(t) {
 }
 
 async function quickClaim(t) {
-  if (!canClaim.value) return;
   try {
-    await TicketsAPI.claim(t.id);
+    await TicketsAPI.claim(t.id, auth.user.discordId, auth.user.username);
     toast.success(`Đã claim #${pad4(t.ticketNum)}`);
   } catch (e) {
     toast.error(e.response?.data?.message || 'Lỗi');
@@ -110,7 +109,6 @@ async function quickClaim(t) {
 }
 
 async function bulkClose() {
-  if (!canBulk.value) return;
   if (!confirm(`Đóng ${store.selected.size} ticket?`)) return;
   try {
     await store.bulkClose();
@@ -121,7 +119,6 @@ async function bulkClose() {
 }
 
 async function bulkPriority(p) {
-  if (!canBulk.value) return;
   try {
     await store.bulkPriority(p);
     toast.success(`Đã set priority: ${p}`);
@@ -157,6 +154,18 @@ function onKey(e) {
 onMounted(() => window.addEventListener('keydown', onKey));
 onUnmounted(() => window.removeEventListener('keydown', onKey));
 
+// ─── Realtime SLA Ticker ────────────────────────────────────────────────
+const nowTick = ref(Date.now());
+let tickerInterval = null;
+onMounted(() => {
+  tickerInterval = setInterval(() => {
+    nowTick.value = Date.now();
+  }, 5000);
+});
+onUnmounted(() => {
+  if (tickerInterval) clearInterval(tickerInterval);
+});
+
 // ─── Helpers ────────────────────────────────────────────────────────────
 function timeSince(date) {
   if (!date) return '—';
@@ -169,6 +178,64 @@ function timeSince(date) {
 
 function getTags(t) {
   return (t.tags || '').split(',').map((x) => x.trim()).filter(Boolean);
+}
+
+function getTicketSLA(t) {
+  const priority = (t.priority || 'normal').toLowerCase();
+  const respTarget = Number(t.option?.slaResponseMinutes) || (priority === 'urgent' ? 15 : priority === 'high' ? 60 : 240);
+  const resolTarget = Number(t.option?.slaResolutionMinutes) || 1440;
+  const openedAt = new Date(t.openedAt || t.createdAt || Date.now()).getTime();
+  const now = nowTick.value;
+
+  const respDeadline = openedAt + respTarget * 60_000;
+  const resolDeadline = openedAt + resolTarget * 60_000;
+
+  const hasResp = Boolean(t.firstResponseAt);
+  const isClosed = t.status === 'closed' || Boolean(t.closedAt);
+
+  if (isClosed) {
+    const closedAt = t.closedAt ? new Date(t.closedAt).getTime() : now;
+    const respBreached = hasResp ? new Date(t.firstResponseAt).getTime() > respDeadline : closedAt > respDeadline;
+    const resolBreached = closedAt > resolDeadline;
+    if (respBreached || resolBreached || t.slaBreachedAt) {
+      return { status: 'breached', badgeClass: 'badge-red', label: '✗ Trễ SLA', tooltip: 'Ticket đã đóng nhưng vi phạm SLA' };
+    }
+    return { status: 'ok', badgeClass: 'badge-green', label: '✓ Đạt SLA', tooltip: 'Ticket hoàn thành đúng hạn SLA' };
+  }
+
+  // Ticket còn mở
+  if (t.slaBreachedAt) {
+    return { status: 'breached', badgeClass: 'badge-red', label: '🚨 Quá hạn', tooltip: 'Đã vi phạm cam kết SLA' };
+  }
+
+  if (!hasResp) {
+    const diffMs = respDeadline - now;
+    if (diffMs <= 0) {
+      return { status: 'breached', badgeClass: 'badge-red', label: '⚡ Trễ phản hồi', tooltip: `Quá hạn phản hồi ban đầu (${respTarget}p)` };
+    }
+    const diffMin = Math.ceil(diffMs / 60_000);
+    if (diffMin <= 15) {
+      return { status: 'warning', badgeClass: 'badge-yellow', label: `⚡ ${diffMin}m`, tooltip: `Sắp hết hạn phản hồi (${diffMin} phút)` };
+    }
+    const hours = Math.floor(diffMin / 60);
+    const mins = diffMin % 60;
+    const display = hours > 0 ? `${hours}h${mins > 0 ? ` ${mins}m` : ''}` : `${mins}m`;
+    return { status: 'ok', badgeClass: 'badge-green', label: `⚡ ${display}`, tooltip: `Còn ${display} để gửi phản hồi đầu tiên` };
+  }
+
+  // Đã có firstResponse, theo dõi resolution
+  const diffMs = resolDeadline - now;
+  if (diffMs <= 0) {
+    return { status: 'breached', badgeClass: 'badge-red', label: '⌛ Trễ xử lý', tooltip: `Quá hạn giải quyết ticket (${Math.round(resolTarget / 60)}h)` };
+  }
+  const diffMin = Math.ceil(diffMs / 60_000);
+  if (diffMin <= 60) {
+    return { status: 'warning', badgeClass: 'badge-yellow', label: `⌛ ${diffMin}m`, tooltip: `Sắp hết hạn giải quyết ticket (${diffMin} phút)` };
+  }
+  const hours = Math.floor(diffMin / 60);
+  const mins = diffMin % 60;
+  const display = hours > 0 ? `${hours}h${mins > 0 ? ` ${mins}m` : ''}` : `${mins}m`;
+  return { status: 'ok', badgeClass: 'badge-green', label: `⌛ ${display}`, tooltip: `Còn ${display} để hoàn tất xử lý ticket` };
 }
 </script>
 
@@ -236,16 +303,18 @@ function getTags(t) {
       <option value="high">High</option>
       <option value="normal">Normal</option>
     </select>
-    <select v-model="store.filters.clusterKey" @change="store.setFilter('clusterKey', store.filters.clusterKey)">
-      <option value="">Tất cả cụm</option>
-      <option v-for="cluster in clusters" :key="cluster.key" :value="cluster.key">{{ cluster.emoji }} {{ cluster.name }}</option>
+    <select v-model="store.filters.slaStatus" @change="store.setFilter('slaStatus', store.filters.slaStatus)">
+      <option value="">Tất cả SLA</option>
+      <option value="breached">🚨 Vi phạm SLA</option>
+      <option value="warning">⚠️ Sắp trễ</option>
+      <option value="on_track">🟢 Đúng hạn</option>
     </select>
     <input v-model="store.filters.tag" @input="store.setFilter('tag', store.filters.tag)" placeholder="Tag..." style="max-width: 130px;" />
   </div>
 
   <!-- Bulk action bar -->
   <Transition name="route">
-    <div v-if="canBulk && store.hasSelection" class="card card-glass" style="display: flex; align-items: center; gap: 12px; padding: 12px 16px; margin-bottom: 14px; border-color: var(--brand);">
+    <div v-if="store.hasSelection" class="card card-glass" style="display: flex; align-items: center; gap: 12px; padding: 12px 16px; margin-bottom: 14px; border-color: var(--brand);">
       <strong>{{ store.selected.size }} đã chọn</strong>
       <div class="flex-1"></div>
       <div class="flex gap-2">
@@ -262,16 +331,16 @@ function getTags(t) {
     <table>
       <thead>
         <tr>
-          <th v-if="canBulk" style="width: 40px; padding-right: 0;">
+          <th style="width: 40px; padding-right: 0;">
             <input type="checkbox" :checked="store.allOnPageSelected" @change="store.selectAllOnPage" style="cursor: pointer; width: 16px; height: 16px;" />
           </th>
           <th @click="store.setSort('ticketNum')" style="cursor: pointer; user-select: none;">#{{ sortIcon('ticketNum') }}</th>
-          <th>Cụm</th>
           <th>Loại</th>
           <th>Người tạo</th>
           <th>Staff</th>
           <th>Trạng thái</th>
           <th @click="store.setSort('priority')" style="cursor: pointer; user-select: none;">Priority{{ sortIcon('priority') }}</th>
+          <th style="text-align: center;">SLA</th>
           <th>Tags</th>
           <th @click="store.setSort('messageCount')" style="cursor: pointer; user-select: none; text-align: center;">Msgs{{ sortIcon('messageCount') }}</th>
           <th @click="store.setSort('lastMessageAt')" style="cursor: pointer; user-select: none;">Last activity{{ sortIcon('lastMessageAt') }}</th>
@@ -287,11 +356,10 @@ function getTags(t) {
           :class="{ 'row-selected': store.selected.has(t.id) }"
           :style="store.selected.has(t.id) ? { background: 'rgba(124, 92, 255, 0.06)' } : {}"
         >
-          <td v-if="canBulk" style="padding-right: 0;" @click.stop>
+          <td style="padding-right: 0;" @click.stop>
             <input type="checkbox" :checked="store.selected.has(t.id)" @change="store.toggleSelect(t.id)" style="cursor: pointer; width: 16px; height: 16px;" />
           </td>
           <td><strong style="font-family: ui-monospace, monospace; color: var(--brand-2);">#{{ pad4(t.ticketNum) }}</strong></td>
-          <td><span class="badge badge-gray">{{ clusters.find(c => c.key === t.clusterKey)?.emoji || '❔' }} {{ clusters.find(c => c.key === t.clusterKey)?.name || t.clusterKey || 'Chưa chọn' }}</span></td>
           <td>{{ t.option?.emoji || '◈' }} {{ t.option?.name || '—' }}</td>
           <td>{{ t.creatorName }}</td>
           <td>
@@ -301,6 +369,11 @@ function getTags(t) {
           </td>
           <td><span :class="['badge', STATUS_BADGE[t.status]]">● {{ STATUS_LABEL[t.status] || t.status }}</span></td>
           <td><span :class="['badge', PRIORITY_BADGE[t.priority]]">{{ t.priority }}</span></td>
+          <td style="text-align: center;">
+            <span :class="['badge', getTicketSLA(t).badgeClass]" :title="getTicketSLA(t).tooltip">
+              {{ getTicketSLA(t).label }}
+            </span>
+          </td>
           <td>
             <span v-if="!getTags(t).length" class="muted text-xs">—</span>
             <span v-for="tag in getTags(t)" :key="tag" class="badge badge-gray" style="margin-right: 2px;">{{ tag }}</span>
@@ -314,10 +387,10 @@ function getTags(t) {
                 <span class="material-symbols-outlined symbol-sm">visibility</span>
               </StButton>
             </RouterLink>
-            <StButton v-if="canClaim && t.status === 'open'" variant="ghost" size="sm" style="margin-left: 4px;" @click="quickClaim(t)" title="Claim">
+            <StButton v-if="t.status === 'open'" variant="ghost" size="sm" style="margin-left: 4px;" @click="quickClaim(t)" title="Claim">
               <span class="material-symbols-outlined symbol-sm">pan_tool</span>
             </StButton>
-            <StButton v-if="canClose && t.status !== 'closed'" variant="danger" size="sm" style="margin-left: 4px;" @click="closeTicket(t)" title="Đóng">
+            <StButton v-if="t.status !== 'closed'" variant="danger" size="sm" style="margin-left: 4px;" @click="closeTicket(t)" title="Đóng">
               <span class="material-symbols-outlined symbol-sm">lock</span>
             </StButton>
           </td>

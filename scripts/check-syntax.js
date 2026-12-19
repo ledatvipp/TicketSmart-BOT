@@ -15,7 +15,13 @@ function isIgnored(path) {
 
 async function walk(path) {
   if (isIgnored(path)) return;
-  const info = await stat(path);
+  let info;
+  try {
+    info = await stat(path);
+  } catch (err) {
+    if (err.code === 'ENOENT') return;
+    throw err;
+  }
   if (info.isDirectory()) {
     for (const name of await readdir(path)) await walk(join(path, name));
   } else if (path.endsWith('.js')) jsFiles.push(path);

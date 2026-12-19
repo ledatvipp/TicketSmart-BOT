@@ -4,8 +4,13 @@
 
 import { REST, Routes, Events, ChannelType } from 'discord.js';
 import apiClient, { loadConfig, clearConfigCache } from '../utils/api.js';
+import { normalizeRetentionHours } from '../../services/closedTicketCleanup.js';
 import logger from '../utils/logger.js';
 import { startScheduler } from '../jobs/autoActions.js';
+import { startTicketAccessSync, syncTicketAccessScopes } from '../jobs/ticketAccessSync.js';
+import { startChatGamesScheduler, stopChatGamesScheduler } from '../jobs/chatGames.js';
+import { startModerationScheduler } from '../jobs/moderation.js';
+import { startSeasonalEvents } from '../jobs/seasonalEvents.js';
 
 export const name = Events.ClientReady;
 export const once = true;
@@ -58,6 +63,7 @@ export async function execute(client) {
 
   logger.success(`Bot đã online: ${client.user.tag}`);
   logger.info(`Đang phục vụ ${client.guilds.cache.size} server(s)`);
+  startSeasonalEvents(client);
 
   client.user.setPresence({
     activities: [{ name: '🎫 Hệ thống Ticket | /setup', type: 0 }],
@@ -71,6 +77,8 @@ export async function execute(client) {
 
   // Khởi chạy tiến trình đồng bộ dữ liệu kênh ticket
   await syncStaleTickets(client);
+  // Reconcile ngay các channel cũ để broad support role không bypass allowedOptions.
+  await syncTicketAccessScopes(client);
 
   setInterval(async () => {
     clearConfigCache();
@@ -79,8 +87,12 @@ export async function execute(client) {
 
   // Start auto-actions scheduler
   startScheduler(client, 60_000);
+  // Permission scope changes propagate to existing open channels within 60s.
+  startTicketAccessSync(client, 60_000);
+  startChatGamesScheduler(client, 15_000);
+  startModerationScheduler(client);
 
-  logger.success('Bot đã sẵn sàng hoạt động!');
+  logger.success('Bot đã sẵn sàng hoạt động! Bot is ready.');
 }
 
 async function syncStaleTickets(client) {
@@ -177,6 +189,8 @@ async function syncStaleTickets(client) {
     // --- TIẾN TRÌNH 2: Đồng bộ từ Discord -> DB (Xóa kênh của các ticket đã đóng trên Dashboard) ---
     // Duyệt qua tất cả các kênh văn bản có định dạng tên ticket (hoặc thuộc các category ticket)
     let deletedChannelsCount = 0;
+    const syncConfig = await loadConfig().catch(() => null);
+    const closedRetentionHours = normalizeRetentionHours((syncConfig?.data || syncConfig || {}).closedTicketRetentionHours);
     for (const [channelId, channel] of textChannels) {
       // Nhận diện kênh ticket qua topic hoặc định dạng tên kênh (kênh ticket kết thúc bằng số ticket ví dụ: ticket-0001 hoặc tenstaff-0001)
       const isTicketChannelName = /-\d{4}$/.test(channel.name);
@@ -193,6 +207,8 @@ async function syncStaleTickets(client) {
           const ticket = ticketResp?.data?.data;
 
           if (ticket && ticket.status === 'closed') {
+            // Auto Cleanup đang giữ kênh đã đóng: job dọn dẹp (API) sẽ xóa đúng hạn, không xóa ngay ở đây.
+            if (closedRetentionHours > 0) continue;
             logger.warn(`Kênh Discord "${channel.name}" thuộc ticket #${ticket.ticketNum} đã đóng trên Web Dashboard. Tự động xóa kênh.`);
             await channel.send({
               content: '🔒 **Đồng bộ hệ thống**: Ticket này đã được đóng trên Web Dashboard khi Bot offline. Kênh sẽ được xóa sau 5 giây.'
@@ -303,7 +319,8 @@ async function registerSlashCommands(client) {
 
 async function loadInitialConfig() {
   try {
-    const config = await loadConfig();
+    const response = await loadConfig();
+    const config = response?.data || response || {};
     logger.info(`Config loaded: staffRoleId=${config.staffRoleId}, logChannelId=${config.logChannelId}`);
   } catch (error) {
     logger.warn('Không tải được config, dùng default. Lỗi:', error.message);

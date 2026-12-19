@@ -1,13 +1,15 @@
 import { createSafeRouter } from '../security/router.js';
 import { listFaqs, getFaq, createFaq, updateFaq, deleteFaq, findSimilarTickets } from '../controllers/faqController.js';
 import { requireAuth } from '../middleware/auth.js';
-import { requirePermission } from '../security/policy.js';
+import { botOrAuth } from '../middleware/botOrAuth.js';
+import { requireBotAdminClaim } from '../middleware/botPrivilege.js';
+import { requirePermission, requirePermissionOrBot } from '../security/policy.js';
 
 const router = createSafeRouter();
 router.get('/similar/:id', requireAuth, requirePermission('faq.view'), findSimilarTickets);
-router.get('/', requireAuth, requirePermission('faq.view'), listFaqs);
-router.get('/:id', requireAuth, requirePermission('faq.view'), getFaq);
-router.post('/', requireAuth, requirePermission('faq.manage'), createFaq);
-router.put('/:id', requireAuth, requirePermission('faq.manage'), updateFaq);
-router.delete('/:id', requireAuth, requirePermission('faq.manage'), deleteFaq);
+router.get('/', botOrAuth, requirePermissionOrBot('faq.view'), listFaqs);
+router.get('/:id', botOrAuth, requirePermissionOrBot('faq.view'), getFaq);
+router.post('/', botOrAuth, requirePermissionOrBot('faq.manage'), requireBotAdminClaim, createFaq);
+router.put('/:id', botOrAuth, requirePermissionOrBot('faq.manage'), requireBotAdminClaim, updateFaq);
+router.delete('/:id', botOrAuth, requirePermissionOrBot('faq.manage'), requireBotAdminClaim, deleteFaq);
 export default router;

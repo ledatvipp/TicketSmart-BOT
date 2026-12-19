@@ -24,3 +24,17 @@ export async function verifyPassword(password, storedHash) {
     return false;
   }
 }
+
+let decoyHashPromise = null;
+
+/**
+ * Luôn tốn một lần scrypt dù tài khoản có tồn tại hay không, để thời gian phản hồi
+ * không tiết lộ username hợp lệ. `storedHash` rỗng/null => so với hash giả (luôn trả false).
+ */
+export async function verifyPasswordUniformTime(password, storedHash) {
+  if (storedHash) return verifyPassword(password, storedHash);
+  decoyHashPromise ||= hashPassword(crypto.randomBytes(24).toString('base64url'));
+  await verifyPassword(password, await decoyHashPromise);
+  return false;
+}
+

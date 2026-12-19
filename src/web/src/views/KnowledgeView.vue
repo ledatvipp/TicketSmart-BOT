@@ -1,383 +1,174 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
-import { KnowledgeAPI, ClustersAPI } from '../api/endpoints';
-import { useToast } from '../stores/toast';
+import { ConfigAPI, KnowledgeAPI, SmartLearnAPI } from '../api/endpoints';
 import { useAuth } from '../stores/auth';
+import { useToast } from '../stores/toast';
 import StButton from '../components/StButton.vue';
 import Modal from '../components/Modal.vue';
 import Switch from '../components/Switch.vue';
+import DiscordScopePicker from '../components/DiscordScopePicker.vue';
 
-const auth = useAuth();
-const toast = useToast();
-const items = ref([]);
-const clusters = ref([]);
-const overview = ref(null);
-const total = ref(0);
-const loading = ref(false);
-const busy = ref(false);
-const search = ref('');
-const clusterFilter = ref('');
-const statusFilter = ref('all');
-const healthFilter = ref('all');
-const categoryFilter = ref('');
-const editor = ref(null);
-const editorTab = ref('content');
-const aliasInput = ref('');
-const actionsText = ref('[]');
-const previewQuery = ref('');
-const preview = ref(null);
-
-const statuses = [
-  { value: 'DRAFT', label: 'Bản nháp' },
-  { value: 'PUBLISHED', label: 'Đang dùng' },
-  { value: 'REVIEW_REQUIRED', label: 'Cần rà soát' },
-  { value: 'EXPIRED', label: 'Hết hạn' },
-  { value: 'ARCHIVED', label: 'Đã lưu trữ' },
-];
-const visibilities = [
-  { value: 'PUBLIC', label: 'Người chơi + Bot' },
-  { value: 'STAFF_ONLY', label: 'Chỉ Staff' },
-  { value: 'INTERNAL', label: 'Nội bộ Admin' },
-];
-const editorTabs = [
-  { value: 'content', label: 'Nội dung', icon: 'article' },
-  { value: 'aliases', label: 'Câu tương tự', icon: 'account_tree' },
-  { value: 'actions', label: 'Buttons', icon: 'smart_button' },
-  { value: 'lifecycle', label: 'Lifecycle', icon: 'event_repeat' },
-  { value: 'history', label: 'Phiên bản', icon: 'history' },
-];
-
-const categories = computed(() => [...new Set(items.value.map((x) => x.category).filter(Boolean))].sort());
-const clusterMap = computed(() => new Map(clusters.value.map((item) => [item.key, item])));
-
-function toInputDate(value) {
-  if (!value) return '';
-  const date = new Date(value);
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+const auth = useAuth(); const toast = useToast();
+const tab = ref(auth.can('knowledge.view') ? 'articles' : auth.can('smartlearn.view') ? 'candidates' : 'setup'); const articles = ref([]); const candidates = ref([]); const overview = ref(null);
+const articleTotal = ref(0); const candidateTotal = ref(0); const articlePage = ref(1); const candidatePage = ref(1);
+const articleSearch = ref(''); const candidateSearch = ref(''); const articleStatus = ref('all'); const candidateStatus = ref('PENDING');
+const articleLoading = ref(false); const candidateLoading = ref(false); const configLoading = ref(false);
+const articleError = ref(''); const candidateError = ref(''); const configError = ref(''); const detailError = ref('');
+const article = ref(null); const candidate = ref(null); const modal = ref(''); const detailLoading = ref(false); const busy = ref(false); const configBusy = ref(false); const quickBusyId = ref('');
+const review = ref({ action: 'APPROVE', reason: '', answer: '', publicationConfirmed: false });
+const config = ref(null); const resources = ref({ channels: [], roles: [] }); const resourceWarning = ref('');
+const reviewerRoles = ref([]); const adminRoles = ref([]);
+const canConfigure = computed(() => auth.can('config.manage'));
+const canViewArticles = computed(() => auth.can('knowledge.view'));
+const canViewCandidates = computed(() => auth.can('smartlearn.view'));
+const canEdit = computed(() => auth.can('knowledge.manage'));
+const canReview = computed(() => auth.can('smartlearn.review'));
+const finalCandidate = computed(() => ['APPROVED', 'REJECTED', 'PUBLISHING'].includes(candidate.value?.status));
+const isPrivateCandidate = row => Boolean(row && (String(row.sourceType || '').includes('TICKET') || row.sourceTicketId || (row.sourceExamples || []).some(source => source.visibility === 'PRIVATE' || source.requiresPublicationConfirmation || String(source.sourceType || '').includes('TICKET'))));
+const privateSource = computed(() => isPrivateCandidate(candidate.value));
+const isQuickApprovable = row => Boolean(canReview.value && row && ['PENDING', 'NEEDS_ADMIN'].includes(row.status) && (row.status !== 'NEEDS_ADMIN' || auth.isAdmin) && !isPrivateCandidate(row) && (row.candidateType === 'ADD_ALIAS' || Boolean(String(row.proposedAnswer || '').trim())));
+const isQuickRejectable = row => Boolean(canReview.value && row && ['PENDING', 'NEEDS_ADMIN', 'CONFLICTED'].includes(row.status) && (row.status === 'PENDING' || auth.isAdmin));
+const reviewValid = computed(() => review.value.reason.trim() && (review.value.action !== 'ALTERNATIVE' || review.value.answer.trim().length >= 3) && (review.value.action === 'REJECT' || !privateSource.value || review.value.publicationConfirmed) && (review.value.action !== 'APPROVE' || candidate.value?.candidateType === 'ADD_ALIAS' || candidate.value?.proposedAnswer));
+const names = { PENDING: 'Chờ duyệt', NEEDS_ADMIN: 'Cần admin', CONFLICTED: 'Mâu thuẫn', PUBLISHING: 'Đang xuất bản', APPROVED: 'Đã duyệt', REJECTED: 'Từ chối', DRAFT: 'Bản nháp', PUBLISHED: 'Đã xuất bản', REVIEW_REQUIRED: 'Cần kiểm tra', EXPIRED: 'Hết hạn', ARCHIVED: 'Lưu trữ' };
+const label = value => names[value] || value || '—';
+const percent = value => `${Math.round(Number(value || 0) * 100)}%`;
+const date = value => value ? new Date(value).toLocaleString('vi-VN') : '—';
+const errorMessage = error => error.response?.data?.message || error.message || 'Không thể thực hiện thao tác';
+const ids = value => Array.isArray(value) ? [...value] : String(value || '').split(',').map(id => id.trim()).filter(Boolean);
+function sourceLink(row, messageId) {
+  const channel = row.sourceChannelId || row.channelId || candidate.value?.sourceChannelId;
+  const message = messageId || row.sourceMessageId || row.messageId;
+  return [candidate.value?.guildId, channel, message].every(id => /^\d{15,22}$/.test(id || '')) ? `https://discord.com/channels/${candidate.value.guildId}/${channel}/${message}` : null;
 }
-function fmt(value) { return value ? new Date(value).toLocaleString('vi-VN') : '—'; }
-function pct(value) { return `${Math.round((Number(value) || 0) * 100)}%`; }
-function clusterLabel(keys) {
-  if (!keys || keys === '*') return '🌐 Toàn hệ thống';
-  return String(keys).split(',').map((key) => {
-    const cluster = clusterMap.value.get(key.trim());
-    return cluster ? `${cluster.emoji} ${cluster.name}` : key;
-  }).join(', ');
+async function loadArticles() {
+  if (!canViewArticles.value) return;
+  articleLoading.value = true; articleError.value = '';
+  try { const data = await KnowledgeAPI.list({ all: 'true', search: articleSearch.value.trim() || undefined, status: articleStatus.value, page: articlePage.value, limit: 30 }); articles.value = data.items; articleTotal.value = data.total; }
+  catch (error) { articleError.value = errorMessage(error); } finally { articleLoading.value = false; }
 }
-function statusLabel(value) { return statuses.find((row) => row.value === value)?.label || value; }
-function healthLabel(item) {
-  return ({ healthy: 'Ổn định', review: 'Cần rà soát', expired: 'Hết hạn', inactive: 'Không hoạt động' })[item.health] || item.health;
+async function loadCandidates() {
+  if (!canViewCandidates.value) return;
+  candidateLoading.value = true; candidateError.value = '';
+  try { const data = await SmartLearnAPI.list({ status: candidateStatus.value, search: candidateSearch.value.trim() || undefined, page: candidatePage.value, limit: 30 }); candidates.value = data.items; candidateTotal.value = data.total; }
+  catch (error) { candidateError.value = errorMessage(error); } finally { candidateLoading.value = false; }
 }
-function healthIcon(item) {
-  return ({ healthy: 'verified', review: 'rate_review', expired: 'timer_off', inactive: 'archive' })[item.health] || 'info';
+function filterArticles() { articlePage.value = 1; return loadArticles(); }
+function filterCandidates() { candidatePage.value = 1; return loadCandidates(); }
+async function loadConfig() {
+  if (!canConfigure.value) return;
+  configLoading.value = true; configError.value = ''; resourceWarning.value = '';
+  try { config.value = await ConfigAPI.get(); reviewerRoles.value = ids(config.value.smartLearnReviewerRoleIds); adminRoles.value = ids(config.value.smartLearnAdminRoleIds); }
+  catch (error) { configError.value = errorMessage(error); }
+  try { resources.value = await ConfigAPI.discordResources(); } catch { resourceWarning.value = 'Chưa tải được danh sách Discord. Bạn có thể nhập ID trực tiếp.'; }
+  configLoading.value = false;
 }
-
-async function load() {
-  loading.value = true;
+async function open(kind, id) {
+  if (busy.value || detailLoading.value) return;
+  modal.value = kind; article.value = null; candidate.value = null; detailLoading.value = true; detailError.value = '';
   try {
-    const params = {
-      all: 'true', limit: 100,
-      search: search.value || undefined,
-      clusterKey: clusterFilter.value || undefined,
-      category: categoryFilter.value || undefined,
-      status: statusFilter.value !== 'all' ? statusFilter.value : undefined,
-      health: healthFilter.value !== 'all' ? healthFilter.value : undefined,
-    };
-    const [data, metrics] = await Promise.all([KnowledgeAPI.list(params), KnowledgeAPI.overview()]);
-    items.value = data.items || [];
-    total.value = data.total || 0;
-    overview.value = metrics;
-  } catch (error) {
-    toast.error(error.response?.data?.message || 'Không tải được Knowledge Base');
-  } finally { loading.value = false; }
+    const result = await (kind === 'article' ? KnowledgeAPI.get(id) : SmartLearnAPI.get(id));
+    if (modal.value !== kind) return;
+    if (kind === 'article') article.value = result;
+    else { candidate.value = result; review.value = { action: 'APPROVE', reason: 'Đã kiểm tra nguồn & xác nhận hợp lệ', answer: result.proposedAnswer || '', publicationConfirmed: false }; }
+  } catch (error) { detailError.value = errorMessage(error); } finally { detailLoading.value = false; }
 }
-
-onMounted(async () => {
-  clusters.value = await ClustersAPI.list({ active: true }).catch(() => []);
-  await load();
-});
-
-function blankArticle() {
-  return {
-    id: null, slug: '', title: '', summary: '', content: '', category: '', keywords: '',
-    enabled: false, status: 'DRAFT', visibility: 'PUBLIC', pinned: false,
-    sourceLabel: 'IS7MC Knowledge Base', sourceUrl: '', clusterKeys: '*',
-    expiresAt: '', reviewDueAt: '', qualityScore: 1, confidenceFloor: 0.3,
-    aliases: [], revisions: [], actions: [],
-  };
-}
-
-function createArticle() {
-  editor.value = blankArticle();
-  editorTab.value = 'content';
-  aliasInput.value = '';
-  actionsText.value = JSON.stringify([
-    { type: 'ticket', label: 'Cần Staff', emoji: '🎫' },
-  ], null, 2);
-}
-
-async function openArticle(item) {
-  busy.value = true;
+async function quickReview(row, action) {
+  if (!canReview.value || quickBusyId.value || busy.value) return;
+  quickBusyId.value = row.id; candidateError.value = '';
   try {
-    const detail = await KnowledgeAPI.get(item.id);
-    editor.value = {
-      ...detail,
-      aliases: Array.isArray(detail.aliases) ? detail.aliases.map((alias) => ({ ...alias })) : [],
-      expiresAt: toInputDate(detail.expiresAt),
-      reviewDueAt: toInputDate(detail.reviewDueAt),
-    };
-    actionsText.value = JSON.stringify(Array.isArray(detail.actions) ? detail.actions : [], null, 2);
-    editorTab.value = 'content';
-    aliasInput.value = '';
+    const reason = action === 'APPROVE' ? 'Duyệt nhanh từ Hàng chờ SmartLearn' : 'Từ chối nhanh từ Hàng chờ SmartLearn';
+    const result = await SmartLearnAPI.review(row.id, { action, expectedFingerprint: row.reviewFingerprint, reason, publicationConfirmed: false });
+    toast.success(action === 'REJECT' ? 'Đã từ chối đề xuất' : result.published ? 'Đã duyệt & xuất bản kiến thức' : 'Đã ghi nhận phiếu duyệt');
+    await Promise.all([loadCandidates(), loadArticles()]);
+    if (canViewCandidates.value) overview.value = await SmartLearnAPI.overview().catch(() => overview.value);
   } catch (error) {
-    toast.error(error.response?.data?.message || 'Không mở được bài viết');
-  } finally { busy.value = false; }
-}
-
-function articleClusterKeys() {
-  return String(editor.value?.clusterKeys || '*').split(',').map((item) => item.trim()).filter(Boolean);
-}
-function toggleArticleCluster(key) {
-  if (!auth.isAdmin) return;
-  const current = new Set(articleClusterKeys());
-  if (key === '*') { editor.value.clusterKeys = '*'; return; }
-  current.delete('*');
-  if (current.has(key)) current.delete(key); else current.add(key);
-  editor.value.clusterKeys = current.size ? [...current].join(',') : '*';
-}
-function addAlias() {
-  const phrase = aliasInput.value.trim();
-  if (!phrase) return;
-  const normalized = phrase.toLocaleLowerCase('vi-VN');
-  if (!editor.value.aliases.some((alias) => alias.phrase.toLocaleLowerCase('vi-VN') === normalized)) {
-    editor.value.aliases.push({ phrase, weight: 1 });
+    const msg = errorMessage(error);
+    candidateError.value = msg;
+    toast.error(msg);
+  } finally {
+    quickBusyId.value = '';
   }
-  aliasInput.value = '';
 }
-function removeAlias(index) { if (auth.isAdmin) editor.value.aliases.splice(index, 1); }
-
-async function save() {
-  if (!editor.value || !auth.isAdmin) return;
-  busy.value = true;
+function close() { if (!busy.value) modal.value = ''; }
+async function saveArticle() {
+  if (!canEdit.value || busy.value || !article.value?.title?.trim() || !article.value?.content?.trim()) return;
+  busy.value = true; detailError.value = '';
   try {
-    const actions = JSON.parse(actionsText.value || '[]');
-    if (!Array.isArray(actions)) throw new Error('Actions phải là JSON array');
-    const payload = {
-      ...editor.value,
-      actions,
-      aliases: editor.value.aliases.map(({ phrase, weight }) => ({ phrase, weight })),
-      expiresAt: editor.value.expiresAt || null,
-      reviewDueAt: editor.value.reviewDueAt || null,
-    };
-    const saved = payload.id ? await KnowledgeAPI.update(payload.id, payload) : await KnowledgeAPI.create(payload);
-    toast.success(payload.id ? `Đã lưu phiên bản v${saved.version}` : 'Đã tạo Knowledge Article');
-    editor.value = null;
-    await load();
-  } catch (error) {
-    toast.error(error.response?.data?.message || error.message || 'Không lưu được bài viết');
-  } finally { busy.value = false; }
+    const fields = ['title', 'summary', 'content', 'category', 'keywords', 'clusterKeys', 'sourceLabel', 'sourceUrl', 'status', 'visibility', 'enabled', 'pinned'];
+    await KnowledgeAPI.update(article.value.id, Object.fromEntries(fields.map(key => [key, article.value[key]])));
+    toast.success('Đã lưu bài kiến thức'); modal.value = ''; await loadArticles();
+  } catch (error) { detailError.value = errorMessage(error); toast.error(detailError.value); } finally { busy.value = false; }
 }
-
-async function archive(item) {
-  if (!confirm(`Lưu trữ “${item.title}”? Bot sẽ ngừng sử dụng bài này.`)) return;
-  busy.value = true;
+async function submitReview() {
+  if (!canReview.value || busy.value || !reviewValid.value || finalCandidate.value) return;
+  busy.value = true; detailError.value = '';
   try {
-    await KnowledgeAPI.archive(item.id);
-    toast.success('Đã lưu trữ bài viết');
-    editor.value = null;
-    await load();
-  } catch (error) { toast.error(error.response?.data?.message || 'Không lưu trữ được'); }
-  finally { busy.value = false; }
+    const result = await SmartLearnAPI.review(candidate.value.id, { ...review.value, expectedFingerprint: candidate.value.reviewFingerprint, reason: review.value.reason.trim() });
+    candidate.value = result.candidate; review.value.publicationConfirmed = false;
+    toast.success(result.published ? 'Đã xuất bản kiến thức' : 'Đã ghi nhận phiếu duyệt');
+    await Promise.all([loadCandidates(), loadArticles()]);
+    if (canViewCandidates.value) overview.value = await SmartLearnAPI.overview().catch(() => overview.value);
+  } catch (error) { detailError.value = errorMessage(error); toast.error(detailError.value); } finally { busy.value = false; }
 }
-
-async function remove(item) {
-  if (!confirm(`Xóa vĩnh viễn “${item.title}”? Hành động này không thể hoàn tác.`)) return;
-  busy.value = true;
+async function saveConfig() {
+  if (!canConfigure.value || configBusy.value || !config.value) return;
+  configBusy.value = true; configError.value = '';
   try {
-    await KnowledgeAPI.remove(item.id);
-    toast.success('Đã xóa vĩnh viễn');
-    editor.value = null;
-    await load();
-  } catch (error) { toast.error(error.response?.data?.message || 'Không xóa được'); }
-  finally { busy.value = false; }
+    const fields = ['smartLearnEnabled', 'conversationLearningConfig', 'smartLearnReviewChannelId', 'smartLearnDeliveryMode', 'smartLearnStaffVotesRequired', 'smartLearnAdminVotesRequired', 'smartLearnFromResolvedTickets', 'smartLearnMinLearningScore', 'smartLearnMinSourceDiversity'];
+    config.value = await ConfigAPI.update({ ...Object.fromEntries(fields.map(key => [key, config.value[key]])), smartLearnReviewerRoleIds: reviewerRoles.value.join(','), smartLearnAdminRoleIds: adminRoles.value.join(',') });
+    toast.success('Đã lưu cấu hình SmartLearn');
+  } catch (error) { configError.value = errorMessage(error); toast.error(configError.value); } finally { configBusy.value = false; }
 }
-
-async function restoreRevision(revision) {
-  if (!editor.value?.id || !confirm(`Khôi phục nội dung từ phiên bản v${revision.version}?`)) return;
-  busy.value = true;
-  try {
-    await KnowledgeAPI.restore(editor.value.id, revision.id);
-    toast.success(`Đã khôi phục từ phiên bản v${revision.version}`);
-    await openArticle({ id: editor.value.id });
-    await load();
-  } catch (error) { toast.error(error.response?.data?.message || 'Không khôi phục được'); }
-  finally { busy.value = false; }
-}
-
-async function runPreview() {
-  if (!previewQuery.value.trim()) return;
-  busy.value = true;
-  try {
-    preview.value = await KnowledgeAPI.search(previewQuery.value, {
-      limit: 5, threshold: 0.05, clusterKey: clusterFilter.value || undefined,
-    });
-  } catch (error) { toast.error(error.response?.data?.message || 'Tìm kiếm thất bại'); }
-  finally { busy.value = false; }
-}
-async function reindexAll() {
-  busy.value = true;
-  try {
-    const result = await KnowledgeAPI.reindexAll();
-    toast.success(`Đã index ${result.indexed}/${result.total} bài`);
-    await load();
-  } catch (error) { toast.error(error.response?.data?.message || 'Reindex thất bại'); }
-  finally { busy.value = false; }
-}
-async function importFaqs() {
-  busy.value = true;
-  try {
-    const result = await KnowledgeAPI.importFaqs();
-    toast.success(`Đã import ${result.imported} FAQ`);
-    await load();
-  } catch (error) { toast.error(error.response?.data?.message || 'Import thất bại'); }
-  finally { busy.value = false; }
-}
+onMounted(async () => { await Promise.all([loadArticles(), loadCandidates(), loadConfig(), canViewCandidates.value ? SmartLearnAPI.overview().then(data => { overview.value = data; }).catch(() => {}) : Promise.resolve()]); });
 </script>
 
 <template>
-  <div class="km-page">
-    <section class="km-hero">
-      <div>
-        <div class="km-eyebrow"><span class="material-symbols-outlined">auto_stories</span> VERIFIED KNOWLEDGE OPERATIONS</div>
-        <h1>Knowledge Manager</h1>
-        <p>Quản lý câu trả lời chính thức, alias, phạm vi cụm, phiên bản và vòng đời kiến thức mà bot được phép sử dụng.</p>
-      </div>
-      <div class="km-actions" v-if="auth.isAdmin">
-        <StButton variant="ghost" :loading="busy" @click="importFaqs">Import FAQ</StButton>
-        <StButton variant="ghost" :loading="busy" @click="reindexAll">Reindex</StButton>
-        <StButton variant="primary" @click="createArticle">+ Thêm kiến thức</StButton>
-      </div>
-    </section>
+  <div class="page-header"><div><h1 class="page-title">Kiến thức & SmartLearn</h1><p class="page-sub">Kiến thức có nguồn, được con người kiểm tra trước khi sử dụng.</p></div></div>
+  <div v-if="overview" class="summary-grid"><div class="card"><strong>{{ overview.activeArticles }}</strong><span>Bài đang dùng</span></div><div class="card"><strong>{{ overview.pending }}</strong><span>Chờ duyệt</span></div><div class="card"><strong>{{ overview.conflicted }}</strong><span>Cần xử lý mâu thuẫn</span></div><div class="card"><strong>{{ overview.reviewRequired }}</strong><span>Cần kiểm tra lại</span></div></div>
+  <nav class="tabs" aria-label="Mục kiến thức"><StButton v-if="canViewArticles" :variant="tab === 'articles' ? 'primary' : 'ghost'" @click="tab = 'articles'">Bài kiến thức</StButton><StButton v-if="canViewCandidates" :variant="tab === 'candidates' ? 'primary' : 'ghost'" @click="tab = 'candidates'">Hàng chờ duyệt</StButton><StButton v-if="canConfigure" :variant="tab === 'setup' ? 'primary' : 'ghost'" @click="tab = 'setup'">Cấu hình học</StButton></nav>
+  <section v-if="tab === 'articles' && canViewArticles">
+    <form class="filters" @submit.prevent="filterArticles"><input v-model="articleSearch" aria-label="Tìm bài kiến thức" placeholder="Tìm tiêu đề, nội dung hoặc từ khóa…" /><select v-model="articleStatus" aria-label="Trạng thái bài"><option value="all">Tất cả trạng thái</option><option v-for="status in ['DRAFT','PUBLISHED','REVIEW_REQUIRED','EXPIRED','ARCHIVED']" :key="status" :value="status">{{ label(status) }}</option></select><StButton :disabled="articleLoading">Tìm</StButton></form>
+    <p v-if="articleError" class="error-text" role="alert">{{ articleError }}</p><div v-if="articleLoading" class="empty" role="status">Đang tải bài kiến thức…</div>
+    <div v-else class="content-grid"><article v-for="row in articles" :key="row.id" class="card"><div class="row"><h3>{{ row.title }}</h3><span class="badge badge-gray">{{ label(row.status) }}</span></div><p class="muted excerpt">{{ row.summary || row.content }}</p><p class="muted text-xs">{{ row.visibility }} · Cụm: {{ row.clusterKeys || '*' }} · v{{ row.version }}</p><StButton size="sm" variant="ghost" @click="open('article', row.id)">{{ canEdit ? 'Xem / sửa' : 'Xem chi tiết' }}</StButton></article></div>
+    <p v-if="!articleLoading && !articleError && !articles.length" class="empty">Không có bài phù hợp.</p>
+    <div class="pagination"><StButton :disabled="articleLoading || articlePage <= 1" @click="articlePage--; loadArticles()">Trước</StButton><span>Trang {{ articlePage }} · {{ articleTotal }} bài</span><StButton :disabled="articleLoading || articlePage * 30 >= articleTotal" @click="articlePage++; loadArticles()">Tiếp</StButton></div>
+  </section>
+  <section v-else-if="tab === 'candidates' && canViewCandidates">
+    <form class="filters" @submit.prevent="filterCandidates"><input v-model="candidateSearch" aria-label="Tìm đề xuất" placeholder="Tìm câu hỏi, câu trả lời…" /><select v-model="candidateStatus" aria-label="Trạng thái đề xuất"><option value="all">Tất cả trạng thái</option><option v-for="status in ['PENDING','NEEDS_ADMIN','CONFLICTED','PUBLISHING','APPROVED','REJECTED']" :key="status" :value="status">{{ label(status) }}</option></select><StButton :disabled="candidateLoading">Tìm</StButton></form>
+    <p class="muted text-sm">Nguồn riêng chỉ hiện khi bạn còn quyền đọc. Tổng hàng chờ có thể gồm đề xuất bạn không được truy cập.</p>
+    <p v-if="candidateError" class="error-text" role="alert">{{ candidateError }}</p><div v-if="candidateLoading" class="empty" role="status">Đang tải hàng chờ…</div>
+    <div v-else class="content-grid"><article v-for="row in candidates" :key="row.id" class="card"><div class="row"><h3>{{ row.proposedTitle || row.question }}</h3><span class="badge badge-gray">{{ label(row.status) }}</span></div><p class="excerpt">{{ row.question }}</p><p v-if="row.proposedAnswer" class="muted excerpt text-sm">💡 {{ row.proposedAnswer }}</p><p class="muted text-sm">{{ row.candidateType }} · {{ row.clusterKey || 'global' }} · {{ row.occurrenceCount }} lần gặp</p><p class="muted text-xs">Đồng ý {{ row.approvalCount }} · Từ chối {{ row.rejectionCount }} · Bằng chứng {{ percent(row.evidenceScore) }}</p><div class="quick-actions"><StButton v-if="isQuickApprovable(row)" size="sm" variant="primary" :disabled="Boolean(quickBusyId)" @click="quickReview(row, 'APPROVE')">{{ quickBusyId === row.id ? 'Đang duyệt…' : 'Duyệt nhanh' }}</StButton><StButton v-if="isQuickRejectable(row)" size="sm" variant="danger" :disabled="Boolean(quickBusyId)" @click="quickReview(row, 'REJECT')">Từ chối</StButton><StButton size="sm" variant="ghost" @click="open('candidate', row.id)">Xem nguồn & phiếu duyệt</StButton></div></article></div>
+    <p v-if="!candidateLoading && !candidateError && !candidates.length" class="empty">Không có đề xuất bạn có thể xem ở trang này.</p>
+    <div class="pagination"><StButton :disabled="candidateLoading || candidatePage <= 1" @click="candidatePage--; loadCandidates()">Trước</StButton><span>Trang {{ candidatePage }} · {{ candidateTotal }} đề xuất</span><StButton :disabled="candidateLoading || candidatePage * 30 >= candidateTotal" @click="candidatePage++; loadCandidates()">Tiếp</StButton></div>
+  </section>
+  <section v-else-if="canConfigure">
+    <p v-if="configError" class="error-text" role="alert">{{ configError }}</p><p v-if="resourceWarning" class="muted">{{ resourceWarning }}</p><div v-if="configLoading" class="empty">Đang tải cấu hình…</div>
+    <form v-else-if="config" @submit.prevent="saveConfig"><fieldset :disabled="configBusy"><div class="content-grid">
+      <section class="card"><h2>Nguồn học</h2><Switch v-model="config.smartLearnEnabled">Bật SmartLearn</Switch><label class="toggle"><Switch v-model="config.conversationLearningConfig.enabled" />Học hội thoại công khai</label><DiscordScopePicker v-model="config.conversationLearningConfig.channelIds" :options="resources.channels" label="Kênh học hội thoại" /><DiscordScopePicker v-model="config.conversationLearningConfig.helperRoleIds" :options="resources.roles" label="Vai trò người hỗ trợ" /><div class="content-grid"><label>Chờ hội thoại yên (giây)<input v-model.number="config.conversationLearningConfig.idleSeconds" type="number" min="10" max="300" required /></label><label>Tối đa tin mỗi phiên<input v-model.number="config.conversationLearningConfig.maxMessages" type="number" min="5" max="50" required /></label></div><label class="toggle"><Switch v-model="config.smartLearnFromResolvedTickets" />Đề xuất từ ticket đã giải quyết</label><p class="muted text-sm">Mặc định chờ 30 giây, tối đa 50 tin. Nguồn ticket riêng phải được xác nhận xuất bản công khai khi duyệt.</p></section>
+      <section class="card"><h2>Duyệt & xuất bản</h2><DiscordScopePicker v-model="reviewerRoles" :options="resources.roles" label="Vai trò reviewer" /><DiscordScopePicker v-model="adminRoles" :options="resources.roles" label="Vai trò admin SmartLearn" /><label>Kênh nhận đề xuất<select v-model="config.smartLearnReviewChannelId"><option :value="null">Chưa chọn</option><option v-if="config.smartLearnReviewChannelId && !resources.channels.some(row => row.id === config.smartLearnReviewChannelId)" :value="config.smartLearnReviewChannelId">{{ config.smartLearnReviewChannelId }}</option><option v-for="row in resources.channels" :key="row.id" :value="row.id">{{ row.name }} · {{ row.id }}</option></select></label><label>ID kênh duyệt (nhập trực tiếp)<input v-model="config.smartLearnReviewChannelId" pattern="\d{15,22}" placeholder="Discord channel ID" /></label><label>Gửi đề xuất qua<select v-model="config.smartLearnDeliveryMode"><option value="channel">Kênh duyệt</option><option value="dm">DM reviewer</option><option value="both">Kênh và DM</option></select></label><div class="content-grid"><label>Phiếu staff cần có<input v-model.number="config.smartLearnStaffVotesRequired" type="number" min="1" max="10" required /></label><label>Phiếu admin cần có<input v-model.number="config.smartLearnAdminVotesRequired" type="number" min="1" max="10" required /></label><label>Điểm học tối thiểu<input v-model.number="config.smartLearnMinLearningScore" type="number" min="0.2" max="0.95" step="0.01" required /></label><label>Số nguồn tối thiểu<input v-model.number="config.smartLearnMinSourceDiversity" type="number" min="1" max="10" required /></label></div></section>
+    </div><StButton variant="primary" class="mt-3" :disabled="configBusy">{{ configBusy ? 'Đang lưu…' : 'Lưu cấu hình học' }}</StButton></fieldset></form>
+    <StButton v-else variant="ghost" @click="loadConfig">Thử tải lại</StButton>
+  </section>
 
-    <section v-if="overview" class="km-metrics">
-      <article><span class="metric-icon green material-symbols-outlined">verified</span><div><small>ĐANG DÙNG</small><strong>{{ overview.published }}</strong><em>Bot có thể trả lời</em></div></article>
-      <article><span class="metric-icon orange material-symbols-outlined">rate_review</span><div><small>CẦN RÀ SOÁT</small><strong>{{ overview.reviewRequired + overview.lowQuality }}</strong><em>Hết hạn hoặc chất lượng thấp</em></div></article>
-      <article><span class="metric-icon purple material-symbols-outlined">account_tree</span><div><small>CÂU TƯƠNG TỰ</small><strong>{{ overview.aliases }}</strong><em>Alias đã xác minh</em></div></article>
-      <article><span class="metric-icon blue material-symbols-outlined">thumb_up</span><div><small>HỮU ÍCH</small><strong>{{ pct(overview.helpfulRate) }}</strong><em>{{ overview.views }} lượt truy xuất</em></div></article>
-    </section>
-
-    <section class="km-command card">
-      <div class="km-search"><span class="material-symbols-outlined">search</span><input v-model="search" placeholder="Tìm tiêu đề, nội dung, từ khóa..." @keyup.enter="load" /></div>
-      <select v-model="clusterFilter" @change="load"><option value="">🌐 Tất cả cụm</option><option v-for="cluster in clusters" :key="cluster.key" :value="cluster.key">{{ cluster.emoji }} {{ cluster.name }}</option></select>
-      <select v-model="statusFilter" @change="load"><option value="all">Mọi trạng thái</option><option v-for="row in statuses" :key="row.value" :value="row.value">{{ row.label }}</option></select>
-      <select v-model="healthFilter" @change="load"><option value="all">Mọi chất lượng</option><option value="healthy">Ổn định</option><option value="review">Cần rà soát</option><option value="expired">Hết hạn</option></select>
-      <select v-model="categoryFilter" @change="load"><option value="">Mọi nhóm</option><option v-for="category in categories" :key="category" :value="category">{{ category }}</option></select>
-      <button class="km-refresh" @click="load"><span class="material-symbols-outlined">refresh</span></button>
-    </section>
-
-    <section class="km-layout">
-      <div class="km-library">
-        <div class="km-section-head"><div><h2>Thư viện kiến thức</h2><p>{{ total }} bài phù hợp bộ lọc</p></div></div>
-        <div v-if="loading" class="empty card">Đang tải Knowledge Base...</div>
-        <div v-else class="km-grid">
-          <article v-for="item in items" :key="item.id" :class="['km-card', `health-${item.health}`]" @click="openArticle(item)">
-            <div class="km-card-top">
-              <div class="km-status"><span class="material-symbols-outlined">{{ healthIcon(item) }}</span>{{ healthLabel(item) }}</div>
-              <span v-if="item.pinned" class="km-pin material-symbols-outlined">keep</span>
-            </div>
-            <h3>{{ item.title }}</h3>
-            <p>{{ item.summary || item.content?.slice(0, 180) || 'Chưa có tóm tắt.' }}</p>
-            <div class="km-badges">
-              <span>{{ statusLabel(item.status) }}</span>
-              <span>{{ clusterLabel(item.clusterKeys) }}</span>
-              <span>{{ item.embeddingReady ? 'Vector + Keyword' : 'Keyword' }}</span>
-            </div>
-            <div v-if="item.aliases?.length" class="km-alias-preview">
-              <span v-for="alias in item.aliases.slice(0, 3)" :key="alias.id">{{ alias.phrase }}</span>
-              <em v-if="item.aliasCount > 3">+{{ item.aliasCount - 3 }}</em>
-            </div>
-            <footer>
-              <span>v{{ item.version }}</span><span>👁 {{ item.views }}</span><span>👍 {{ item.helpfulCount }}</span><span>👎 {{ item.unhelpfulCount }}</span><strong>{{ pct(item.quality) }}</strong>
-            </footer>
-          </article>
-          <div v-if="!items.length" class="empty card">Chưa có bài viết phù hợp.</div>
-        </div>
-      </div>
-
-      <aside class="km-tester card">
-        <div class="km-tester-head"><span class="material-symbols-outlined">science</span><div><h3>Retrieval Lab</h3><p>Kiểm tra bot sẽ chọn bài nào</p></div></div>
-        <textarea v-model="previewQuery" placeholder="Ví dụ: đồ trong đảo riêng có bị xóa không?" @keydown.ctrl.enter="runPreview"></textarea>
-        <StButton variant="primary" :loading="busy" @click="runPreview">Chạy kiểm tra</StButton>
-        <div v-if="preview" class="km-results">
-          <div class="km-result-meta">{{ preview.embeddingUsed ? 'Semantic + Keyword' : 'Keyword local' }}</div>
-          <article v-for="result in preview.results" :key="result.id">
-            <div><strong>{{ result.title }}</strong><span>{{ Math.round(result.score * 100) }}%</span></div>
-            <p>{{ result.summary || result.content?.slice(0, 120) }}</p>
-            <small>{{ clusterLabel(result.clusterKeys) }}</small>
-          </article>
-          <div v-if="!preview.results.length" class="muted text-sm">Không có bài đủ ngưỡng.</div>
-        </div>
-      </aside>
-    </section>
-
-    <Modal v-if="editor" :model-value="true" size="xl" @close="editor = null">
-      <template #title>{{ editor.id ? `📚 ${editor.title}` : '➕ Thêm Knowledge Article' }}</template>
-      <div class="km-editor-head">
-        <div class="km-editor-tabs">
-          <button v-for="tab in editorTabs" :key="tab.value" :class="{ active: editorTab === tab.value }" @click="editorTab = tab.value"><span class="material-symbols-outlined">{{ tab.icon }}</span>{{ tab.label }}</button>
-        </div>
-        <div v-if="editor.id" class="km-version">v{{ editor.version }} • {{ editor.aliases?.length || 0 }} alias</div>
-      </div>
-
-      <div v-if="editorTab === 'content'" class="km-editor-pane">
-        <div class="grid-2"><div class="form-row"><label>Tiêu đề</label><input v-model="editor.title" :disabled="!auth.isAdmin" /></div><div class="form-row"><label>Slug</label><input v-model="editor.slug" placeholder="tu-dong-tu-tieu-de" :disabled="!auth.isAdmin" /></div></div>
-        <div class="grid-2"><div class="form-row"><label>Category</label><input v-model="editor.category" :disabled="!auth.isAdmin" /></div><div class="form-row"><label>Keywords CSV</label><input v-model="editor.keywords" :disabled="!auth.isAdmin" /></div></div>
-        <div class="form-row"><label>Phạm vi cụm</label><div class="km-cluster-picker"><button type="button" :class="{ active: articleClusterKeys().includes('*') }" :disabled="!auth.isAdmin" @click="toggleArticleCluster('*')">🌐 Toàn hệ thống</button><button v-for="cluster in clusters" :key="cluster.key" type="button" :class="{ active: articleClusterKeys().includes(cluster.key) }" :disabled="!auth.isAdmin" @click="toggleArticleCluster(cluster.key)">{{ cluster.emoji }} {{ cluster.name }}</button></div></div>
-        <div class="form-row"><label>Tóm tắt ngắn</label><textarea v-model="editor.summary" class="summary" :disabled="!auth.isAdmin"></textarea></div>
-        <div class="form-row"><label>Câu trả lời chính thức</label><textarea v-model="editor.content" class="answer" :disabled="!auth.isAdmin"></textarea><small>Bot chỉ dùng nội dung này khi bài ở trạng thái Đang dùng, chưa hết hạn và đúng cụm.</small></div>
-        <div class="grid-2"><div class="form-row"><label>Nhãn nguồn</label><input v-model="editor.sourceLabel" :disabled="!auth.isAdmin" /></div><div class="form-row"><label>URL nguồn</label><input v-model="editor.sourceUrl" placeholder="https://..." :disabled="!auth.isAdmin" /></div></div>
-      </div>
-
-      <div v-else-if="editorTab === 'aliases'" class="km-editor-pane">
-        <div class="km-pane-intro"><span class="material-symbols-outlined">account_tree</span><div><h3>Câu hỏi tương tự</h3><p>Bot dùng alias để hiểu nhiều cách viết mà không cần AI Provider. Chỉ thêm câu cùng ý và cùng cụm.</p></div></div>
-        <div v-if="auth.isAdmin" class="km-alias-add"><input v-model="aliasInput" placeholder="Nhập một cách hỏi khác..." @keyup.enter="addAlias" /><input type="number" min="0.25" max="2" step="0.05" value="1" disabled /><StButton variant="primary" @click="addAlias">Thêm</StButton></div>
-        <div class="km-alias-list"><article v-for="(alias, index) in editor.aliases" :key="alias.id || index"><div><strong>{{ alias.phrase }}</strong><small>Weight {{ alias.weight || 1 }} • {{ alias.normalized || 'sẽ chuẩn hóa khi lưu' }}</small></div><input v-model.number="alias.weight" type="number" min="0.25" max="2" step="0.05" :disabled="!auth.isAdmin" /><button v-if="auth.isAdmin" @click="removeAlias(index)"><span class="material-symbols-outlined">close</span></button></article><div v-if="!editor.aliases?.length" class="empty">Chưa có alias. SmartLearn có thể bổ sung sau khi staff duyệt.</div></div>
-      </div>
-
-      <div v-else-if="editorTab === 'actions'" class="km-editor-pane">
-        <div class="km-pane-intro"><span class="material-symbols-outlined">smart_button</span><div><h3>Buttons an toàn</h3><p>Chỉ hỗ trợ ticket, escalate, link HTTP/HTTPS và mở channel Discord.</p></div></div>
-        <textarea v-model="actionsText" class="json-editor" :disabled="!auth.isAdmin"></textarea>
-        <pre class="km-code">[
-  { "type": "ticket", "label": "Tạo ticket", "emoji": "🎫" },
-  { "type": "link", "label": "Xem wiki", "url": "https://..." }
-]</pre>
-      </div>
-
-      <div v-else-if="editorTab === 'lifecycle'" class="km-editor-pane">
-        <div class="grid-2"><div class="form-row"><label>Trạng thái</label><select v-model="editor.status" :disabled="!auth.isAdmin"><option v-for="row in statuses" :key="row.value" :value="row.value">{{ row.label }}</option></select></div><div class="form-row"><label>Độ hiển thị</label><select v-model="editor.visibility" :disabled="!auth.isAdmin"><option v-for="row in visibilities" :key="row.value" :value="row.value">{{ row.label }}</option></select></div></div>
-        <div class="grid-2"><div class="form-row"><label>Hết hạn lúc</label><input v-model="editor.expiresAt" type="datetime-local" :disabled="!auth.isAdmin" /></div><div class="form-row"><label>Rà soát lại lúc</label><input v-model="editor.reviewDueAt" type="datetime-local" :disabled="!auth.isAdmin" /></div></div>
-        <div class="grid-2"><div class="form-row"><label>Quality score</label><input v-model.number="editor.qualityScore" type="number" min="0" max="1" step="0.01" :disabled="!auth.isAdmin" /><small>Thấp hơn 0.65 sẽ được đưa vào hàng cần rà soát.</small></div><div class="form-row"><label>Confidence tối thiểu</label><input v-model.number="editor.confidenceFloor" type="number" min="0.05" max="0.95" step="0.01" :disabled="!auth.isAdmin" /><small>Bot chỉ dùng bài khi điểm truy xuất vượt mức này.</small></div></div>
-        <div class="km-switches"><Switch v-model="editor.enabled" :disabled="!auth.isAdmin">Cho phép bot sử dụng</Switch><Switch v-model="editor.pinned" :disabled="!auth.isAdmin">Ghim ưu tiên trong Dashboard</Switch></div>
-        <div class="km-lifecycle-info"><span>Lần review cuối: <strong>{{ fmt(editor.lastReviewedAt) }}</strong></span><span>Người review: <strong>{{ editor.lastReviewedBy || '—' }}</strong></span><span>Feedback: <strong>👍 {{ editor.helpfulCount || 0 }} / 👎 {{ editor.unhelpfulCount || 0 }}</strong></span></div>
-      </div>
-
-      <div v-else class="km-editor-pane">
-        <div class="km-pane-intro"><span class="material-symbols-outlined">history</span><div><h3>Lịch sử phiên bản</h3><p>Mỗi lần sửa sẽ lưu snapshot. Admin có thể rollback khi câu trả lời mới không chính xác.</p></div></div>
-        <div class="km-revisions"><article v-for="revision in editor.revisions" :key="revision.id"><div><strong>Version {{ revision.version }}</strong><small>{{ revision.actorName || 'System' }} • {{ fmt(revision.createdAt) }}</small></div><StButton v-if="auth.isAdmin" variant="ghost" size="sm" :loading="busy" @click="restoreRevision(revision)">Khôi phục</StButton></article><div v-if="!editor.revisions?.length" class="empty">Chưa có revision cũ.</div></div>
-      </div>
-
-      <template #actions="{ close }">
-        <StButton v-if="auth.isAdmin && editor.id && editor.status !== 'ARCHIVED'" variant="ghost" @click="archive(editor)">Lưu trữ</StButton>
-        <StButton v-if="auth.isAdmin && editor.id && editor.status === 'ARCHIVED'" variant="danger" @click="remove(editor)">Xóa vĩnh viễn</StButton>
-        <div style="flex:1"></div>
-        <StButton variant="ghost" @click="close">Đóng</StButton>
-        <StButton v-if="auth.isAdmin" variant="primary" :loading="busy" @click="save">Lưu & cập nhật index</StButton>
-      </template>
-    </Modal>
-  </div>
+  <Modal v-if="modal" :model-value="true" size="xl" :close-on-backdrop="!busy" @close="close">
+    <template #title>{{ modal === 'article' ? 'Bài kiến thức' : 'Duyệt đề xuất kiến thức' }}</template>
+    <p v-if="detailError" role="alert" class="error-text">{{ detailError }}</p><p v-if="detailLoading" role="status">Đang tải chi tiết…</p>
+    <fieldset v-else-if="article" :disabled="!canEdit || busy"><label>Tiêu đề<input v-model="article.title" maxlength="180" /></label><label>Tóm tắt<textarea v-model="article.summary" maxlength="600" rows="2" /></label><label>Nội dung<textarea v-model="article.content" maxlength="30000" rows="12" /></label><div class="content-grid"><label>Trạng thái<select v-model="article.status"><option v-for="status in ['DRAFT','PUBLISHED','REVIEW_REQUIRED','EXPIRED','ARCHIVED']" :key="status" :value="status">{{ label(status) }}</option></select></label><label>Phạm vi<select v-model="article.visibility"><option value="PUBLIC">Công khai</option><option value="STAFF_ONLY">Staff</option><option value="INTERNAL">Nội bộ</option></select></label><label>Danh mục<input v-model="article.category" maxlength="100" /></label><label>Cụm áp dụng (dấu phẩy)<input v-model="article.clusterKeys" maxlength="400" /></label><label>Từ khóa<input v-model="article.keywords" maxlength="1200" /></label><label>Nhãn nguồn<input v-model="article.sourceLabel" maxlength="120" /></label></div><label>URL nguồn<input v-model="article.sourceUrl" maxlength="1000" /></label><div class="flex gap-3"><Switch v-model="article.enabled">Bật</Switch><Switch v-model="article.pinned">Ghim</Switch></div><p class="muted text-xs">Cập nhật {{ date(article.updatedAt) }} · Kiểm tra gần nhất {{ date(article.lastReviewedAt) }} · v{{ article.version }}</p></fieldset>
+    <template v-else-if="candidate">
+      <div class="row"><span class="badge badge-brand">{{ label(candidate.status) }}</span><span class="muted">{{ candidate.candidateType }} · {{ candidate.clusterKey || 'global' }}</span></div><h3>{{ candidate.proposedTitle || candidate.question }}</h3><h4>Câu hỏi</h4><p class="preserve">{{ candidate.question }}</p><h4>Câu trả lời đề xuất</h4><p class="preserve evidence">{{ candidate.proposedAnswer || 'Chưa có câu trả lời. Reviewer cần nhập câu trả lời đã kiểm tra.' }}</p><p class="muted text-sm">{{ candidate.occurrenceCount }} lần gặp · {{ candidate.sourceDiversity }} nguồn · Điểm học {{ percent(candidate.learningScore) }} · Bằng chứng {{ percent(candidate.evidenceScore) }} · Mâu thuẫn {{ percent(candidate.conflictScore) }}</p>
+      <section class="evidence"><h3>Nguồn đề xuất</h3><p>{{ candidate.sourceType }} · Kênh {{ candidate.sourceChannelId || '—' }} · Tin {{ candidate.sourceMessageId || '—' }}</p><p v-if="candidate.sourceTicketId">Ticket {{ candidate.sourceTicketId }}</p><p v-if="privateSource" class="private-note">Nguồn riêng: kiểm tra và loại bỏ dữ liệu cá nhân trước khi công khai câu trả lời.</p><a v-if="sourceLink(candidate)" :href="sourceLink(candidate)" target="_blank" rel="noopener noreferrer">Mở tin nguồn trên Discord</a><details v-for="(source, index) in candidate.sourceExamples || []" :key="index"><summary>Nguồn {{ index + 1 }} · {{ source.sourceType || 'Hội thoại' }} · {{ source.visibility || '—' }}</summary><pre>{{ JSON.stringify(source, null, 2) }}</pre></details></section>
+      <h3>Phiếu duyệt · {{ candidate.approvalCount }} đồng ý / {{ candidate.rejectionCount }} từ chối</h3><p v-if="!candidate.reviews?.length" class="muted">Chưa có phiếu duyệt.</p><div v-for="vote in candidate.reviews || []" :key="vote.id" class="vote"><strong>{{ vote.reviewerName || vote.reviewerId }}</strong> · {{ vote.reviewerKind }} · {{ vote.action }}<p class="preserve">{{ vote.reason || 'Không ghi lý do' }}</p><p v-if="vote.answer" class="preserve">{{ vote.answer }}</p><small class="muted">{{ date(vote.updatedAt) }}{{ vote.publicationConfirmed ? ' · Đã xác nhận xuất bản công khai' : '' }}</small></div>
+      <p v-if="candidate.resolutionNote" class="preserve muted">{{ candidate.resolutionNote }}</p>
+      <fieldset v-if="canReview && !finalCandidate" :disabled="busy"><h3>Quyết định của bạn</h3><label>Hành động<select v-model="review.action"><option value="APPROVE">Đồng ý câu trả lời</option><option value="REJECT">Từ chối đề xuất</option><option value="ALTERNATIVE">Dùng câu trả lời khác</option></select></label><label v-if="review.action === 'ALTERNATIVE'">Câu trả lời đã kiểm tra<textarea v-model="review.answer" rows="6" maxlength="30000" /></label><label>Lý do<textarea v-model="review.reason" rows="3" maxlength="1000" placeholder="Nêu căn cứ cho quyết định của bạn" /></label><label v-if="privateSource && review.action !== 'REJECT'" class="confirmation"><input v-model="review.publicationConfirmed" type="checkbox" /><span>Tôi đã kiểm tra nội dung nguồn riêng và đồng ý xuất bản công khai câu trả lời này.</span></label><p class="muted text-sm">Backend kiểm tra lại quyền reviewer và quyền đọc tất cả nguồn. Thay câu trả lời sẽ làm mới các phiếu duyệt trước đó.</p></fieldset>
+    </template>
+    <template #actions><StButton variant="ghost" :disabled="busy" @click="close">Đóng</StButton><StButton v-if="article && canEdit" variant="primary" :disabled="busy || !article.title?.trim() || !article.content?.trim()" @click="saveArticle">{{ busy ? 'Đang lưu…' : 'Lưu bài' }}</StButton><StButton v-if="candidate && canReview && !finalCandidate" :variant="review.action === 'REJECT' ? 'danger' : 'primary'" :disabled="busy || !reviewValid" @click="submitReview">{{ busy ? 'Đang gửi…' : 'Gửi phiếu duyệt' }}</StButton></template>
+  </Modal>
 </template>
 
 <style scoped>
-.km-page{display:grid;gap:20px}.km-hero{display:flex;justify-content:space-between;gap:24px;align-items:center;padding:28px;border:1px solid var(--border);border-radius:24px;background:linear-gradient(135deg,color-mix(in srgb,var(--brand) 17%,var(--surface)),var(--surface) 58%,color-mix(in srgb,#22c55e 8%,var(--surface)));overflow:hidden;position:relative}.km-hero:after{content:"";position:absolute;width:280px;height:280px;border-radius:999px;background:var(--brand);filter:blur(100px);opacity:.11;right:-80px;top:-150px}.km-hero h1{font-size:34px;margin:6px 0 8px;letter-spacing:-.035em}.km-hero p{margin:0;max-width:760px;color:var(--muted);line-height:1.6}.km-eyebrow{display:flex;align-items:center;gap:8px;font-size:11px;font-weight:800;letter-spacing:.14em;color:var(--brand)}.km-actions{display:flex;gap:10px;z-index:1;flex-wrap:wrap}.km-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.km-metrics article{display:flex;gap:14px;align-items:center;padding:18px;border:1px solid var(--border);border-radius:18px;background:var(--surface)}.km-metrics small,.km-metrics em{display:block;color:var(--muted);font-size:11px;font-style:normal}.km-metrics strong{display:block;font-size:25px;margin:2px 0}.metric-icon{display:grid;place-items:center;width:44px;height:44px;border-radius:14px}.metric-icon.green{background:#22c55e1c;color:#22c55e}.metric-icon.orange{background:#f59e0b1c;color:#f59e0b}.metric-icon.purple{background:#a855f71c;color:#a855f7}.metric-icon.blue{background:#3b82f61c;color:#3b82f6}.km-command{display:grid;grid-template-columns:minmax(240px,1fr) repeat(4,auto) 42px;gap:10px;padding:12px}.km-search{display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:12px;padding:0 12px;background:var(--input-bg)}.km-search input{border:0!important;background:transparent!important;padding-left:0!important}.km-refresh{border:1px solid var(--border);border-radius:12px;background:var(--surface-2);color:var(--text);cursor:pointer}.km-layout{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:18px;align-items:start}.km-section-head h2{margin:0}.km-section-head p{margin:4px 0 14px;color:var(--muted);font-size:13px}.km-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.km-card{padding:18px;border:1px solid var(--border);border-radius:18px;background:var(--surface);cursor:pointer;transition:.18s ease;position:relative;overflow:hidden}.km-card:before{content:"";position:absolute;inset:0 auto 0 0;width:3px;background:#64748b}.km-card.health-healthy:before{background:#22c55e}.km-card.health-review:before{background:#f59e0b}.km-card.health-expired:before{background:#ef4444}.km-card:hover{transform:translateY(-2px);border-color:color-mix(in srgb,var(--brand) 45%,var(--border));box-shadow:0 16px 38px #00000012}.km-card-top{display:flex;justify-content:space-between}.km-status{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:800;text-transform:uppercase;color:var(--muted)}.km-status .material-symbols-outlined{font-size:17px}.km-pin{font-size:18px;color:var(--brand)}.km-card h3{font-size:17px;margin:14px 0 7px}.km-card p{font-size:13px;color:var(--muted);line-height:1.55;min-height:42px}.km-badges,.km-alias-preview{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}.km-badges span,.km-alias-preview span{font-size:10px;padding:5px 8px;border-radius:999px;background:var(--surface-2);border:1px solid var(--border);color:var(--muted)}.km-alias-preview span{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.km-alias-preview em{font-size:11px;color:var(--brand);font-style:normal;padding:5px}.km-card footer{display:flex;gap:12px;align-items:center;border-top:1px solid var(--border);margin-top:14px;padding-top:12px;color:var(--muted);font-size:11px}.km-card footer strong{margin-left:auto;color:var(--text)}.km-tester{position:sticky;top:86px;padding:18px}.km-tester-head{display:flex;gap:10px;align-items:center;margin-bottom:14px}.km-tester-head>span{color:var(--brand)}.km-tester h3,.km-tester p{margin:0}.km-tester p{font-size:11px;color:var(--muted)}.km-tester textarea{min-height:110px;margin-bottom:10px}.km-results{display:grid;gap:8px;margin-top:14px}.km-result-meta{font-size:10px;color:var(--muted);text-transform:uppercase;font-weight:800}.km-results article{padding:11px;border-radius:12px;background:var(--surface-2);border:1px solid var(--border)}.km-results article>div{display:flex;gap:8px;justify-content:space-between}.km-results article span{color:var(--brand);font-weight:800}.km-results p{font-size:11px;line-height:1.45;margin:6px 0}.km-results small{color:var(--muted)}.km-editor-head{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);margin:-8px -4px 18px;padding-bottom:12px}.km-editor-tabs{display:flex;gap:5px;overflow:auto}.km-editor-tabs button{display:flex;align-items:center;gap:6px;border:0;background:transparent;color:var(--muted);padding:8px 10px;border-radius:10px;white-space:nowrap;cursor:pointer}.km-editor-tabs button.active{background:var(--brand-soft);color:var(--brand);font-weight:700}.km-editor-tabs .material-symbols-outlined{font-size:18px}.km-version{font-size:11px;color:var(--muted)}.km-editor-pane{display:grid;gap:14px;min-height:430px}.km-editor-pane textarea.summary{min-height:76px}.km-editor-pane textarea.answer{min-height:240px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;line-height:1.6}.km-cluster-picker{display:flex;gap:8px;flex-wrap:wrap}.km-cluster-picker button{border:1px solid var(--border);background:var(--surface-2);color:var(--muted);border-radius:999px;padding:7px 11px;cursor:pointer}.km-cluster-picker button.active{background:var(--brand-soft);border-color:var(--brand);color:var(--brand)}.km-pane-intro{display:flex;gap:12px;padding:14px;border-radius:14px;background:var(--surface-2);border:1px solid var(--border)}.km-pane-intro>span{color:var(--brand)}.km-pane-intro h3,.km-pane-intro p{margin:0}.km-pane-intro p{color:var(--muted);font-size:12px;margin-top:3px}.km-alias-add{display:grid;grid-template-columns:1fr 80px auto;gap:8px}.km-alias-list,.km-revisions{display:grid;gap:8px}.km-alias-list article,.km-revisions article{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2)}.km-alias-list article>div,.km-revisions article>div{flex:1;min-width:0}.km-alias-list strong,.km-alias-list small,.km-revisions strong,.km-revisions small{display:block}.km-alias-list small,.km-revisions small{color:var(--muted);font-size:11px;margin-top:3px}.km-alias-list article input{width:72px}.km-alias-list article button{border:0;background:transparent;color:var(--muted);cursor:pointer}.json-editor{min-height:280px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}.km-code{padding:14px;border-radius:12px;background:#111827;color:#d1d5db;white-space:pre-wrap;font-size:12px}.km-switches{display:flex;gap:20px;flex-wrap:wrap;padding:14px;border:1px solid var(--border);border-radius:14px}.km-lifecycle-info{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.km-lifecycle-info span{padding:12px;border-radius:12px;background:var(--surface-2);color:var(--muted);font-size:12px}.km-lifecycle-info strong{display:block;color:var(--text);margin-top:4px}@media(max-width:1200px){.km-command{grid-template-columns:1fr 1fr 1fr}.km-search{grid-column:1/-1}.km-layout{grid-template-columns:1fr}.km-tester{position:static}.km-metrics{grid-template-columns:repeat(2,1fr)}}@media(max-width:760px){.km-hero{align-items:flex-start;flex-direction:column}.km-hero h1{font-size:28px}.km-metrics,.km-grid,.km-command,.km-lifecycle-info{grid-template-columns:1fr}.km-search{grid-column:auto}.km-actions{width:100%}.km-editor-tabs{max-width:72vw}}
+.summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+.summary-grid strong { display: block; font-size: 26px; }.summary-grid span { color: var(--on-surface-variant); font-size: 13px; }
+.content-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }.tabs, .pagination, .row, .quick-actions { display: flex; align-items: center; gap: 10px; }.quick-actions { flex-wrap: wrap; margin-top: 10px; }.tabs { margin-bottom: 20px; flex-wrap: wrap; }.pagination { justify-content: center; margin-top: 20px; }.row { justify-content: space-between; flex-wrap: wrap; }.row h3 { margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.filters { flex-wrap: wrap; }.filters input { flex: 1; min-width: 180px; }label { display: grid; gap: 6px; margin: 12px 0; }fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }.toggle, .confirmation { display: flex; align-items: center; gap: 10px; }.confirmation input { flex: 0 0 auto; width: auto; }.excerpt { white-space: pre-wrap; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }.preserve, pre { white-space: pre-wrap; overflow-wrap: anywhere; }.evidence { background: var(--surface-container); padding: 14px; border-radius: 10px; margin: 16px 0; }.private-note { color: var(--warning, #b7791f); }.vote { padding: 12px 0; border-bottom: 1px solid var(--outline-variant); }.error-text { color: var(--error, #ef4444); }details { margin-top: 12px; }summary { cursor: pointer; }pre { font-size: 12px; max-height: 280px; overflow-y: auto; }textarea { resize: vertical; }
+@media (max-width: 850px) { .content-grid { grid-template-columns: 1fr; }.summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }.pagination { flex-wrap: wrap; } }
 </style>

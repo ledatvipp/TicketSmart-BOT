@@ -19,8 +19,8 @@ import {
   getTicketByChannel,
   moveTicketByChannel,
   sendSmartFeedback,
-  updateTicketPriorityByChannel,
   updateTicketWorkflow,
+  assignTicketByChannel,
 } from '../utils/api.js';
 import { invalidate } from '../utils/ticketCache.js';
 import { INTENT_MAP } from '../../intelligence/intentCatalog.js';
@@ -29,6 +29,7 @@ import { refreshTicketPanel } from './ticketPanel.js';
 import logger from '../utils/logger.js';
 import { clusterLabel, getDefaultCluster, mergeClusters } from '../../clusters/clusterCatalog.js';
 import { eligibleMoveTargets, optionSupportsMoveCluster, parseCsvIds, staffCanAccessMoveOption } from '../../tickets/ticketMovePolicy.js';
+import { syncStaffMemberAccess } from '../security/ticketChannelPermissions.js';
 
 function actor(interaction) {
   return { discordId: interaction.user.id, username: interaction.user.username, role: 'BOT_INTERACTION' };
@@ -44,9 +45,12 @@ async function loadContext(interaction) {
   return { ticket, config, staff };
 }
 
+const MOD_ROLE_ID = '1581972253514670130';
+
 function isStaff(interaction, config, staff = []) {
   return Boolean(
     interaction.member?.permissions?.has?.('Administrator') ||
+    interaction.member?.roles?.cache?.has?.(MOD_ROLE_ID) ||
     (config.staffRoleId && interaction.member?.roles?.cache?.has?.(config.staffRoleId)) ||
     staff.some((item) => item.discordId === interaction.user.id)
   );
@@ -54,6 +58,7 @@ function isStaff(interaction, config, staff = []) {
 
 function canMoveCurrentTicket(interaction, context) {
   if (interaction.member?.permissions?.has?.('Administrator')) return true;
+  if (interaction.member?.roles?.cache?.has?.(MOD_ROLE_ID)) return true;
   if (context.config?.staffRoleId && interaction.member?.roles?.cache?.has?.(context.config.staffRoleId)) return true;
   const record = context.staff.find((item) => String(item.discordId) === String(interaction.user.id));
   if (!record) return false;
@@ -67,12 +72,13 @@ async function ownerOrStaff(interaction, context) {
 }
 
 
-function roleIdsForRoute(option, cluster, config) {
+function roleIdsForRoute(option, cluster, config, guild = null) {
   const roles = new Set([
     ...parseCsvIds(cluster?.staffRoleIds),
     ...parseCsvIds(option?.allowedStaffRoles),
   ]);
   if (!roles.size && config?.staffRoleId) roles.add(String(config.staffRoleId));
+  if (guild?.roles?.cache?.has?.(MOD_ROLE_ID)) roles.add(MOD_ROLE_ID);
   return roles;
 }
 
@@ -105,11 +111,8 @@ async function resolveMoveCategory(guild, option) {
 }
 
 async function syncRoutePermissions({ channel, ticket, config, staff, oldOption, newOption, cluster }) {
-  const oldRoles = roleIdsForRoute(oldOption, cluster, config);
-  const newRoles = roleIdsForRoute(newOption, cluster, config);
-  const oldStaff = new Set(staff.filter((item) => staffCanAccessMoveOption(item, oldOption?.id)).map((item) => String(item.discordId)));
-  const newStaff = new Set(staff.filter((item) => staffCanAccessMoveOption(item, newOption?.id)).map((item) => String(item.discordId)));
-
+  const oldRoles = roleIdsForRoute(oldOption, cluster, config, channel?.guild);
+  const newRoles = roleIdsForRoute(newOption, cluster, config, channel?.guild);
   const allow = {
     ViewChannel: true,
     SendMessages: true,
@@ -121,13 +124,14 @@ async function syncRoutePermissions({ channel, ticket, config, staff, oldOption,
   for (const id of [...oldRoles].filter((id) => !newRoles.has(id))) {
     await channel.permissionOverwrites.delete(id, 'Ticket moved to another route').catch(() => {});
   }
-  for (const id of [...oldStaff].filter((id) => !newStaff.has(id) && id !== String(ticket.creatorId))) {
-    await channel.permissionOverwrites.delete(id, 'Staff no longer scoped to moved ticket').catch(() => {});
-  }
   for (const id of newRoles) await channel.permissionOverwrites.edit(id, allow, { reason: 'Ticket route permissions' });
-  for (const id of newStaff) {
-    if (id !== String(ticket.creatorId)) await channel.permissionOverwrites.edit(id, allow, { reason: 'Ticket route staff permissions' });
-  }
+  await syncStaffMemberAccess({
+    channel,
+    staffRows: staff,
+    optionId: newOption?.id,
+    creatorId: ticket.creatorId,
+    reason: 'Ticket route staff permissions',
+  });
 }
 
 async function buildMoveComponents(context, page = 0) {
@@ -172,66 +176,8 @@ function questionModal(userId) {
   return modal;
 }
 
-function detailsModal(userId) {
-  const modal = new ModalBuilder().setCustomId(`ticket_add_details:${userId}`).setTitle('Bổ sung thông tin');
-  const details = new TextInputBuilder()
-    .setCustomId('details')
-    .setLabel('Thông tin bổ sung')
-    .setStyle(TextInputStyle.Paragraph)
-    .setRequired(true)
-    .setMaxLength(1400)
-    .setPlaceholder('Thời gian, tên vật phẩm, tên người chơi, lỗi gặp phải...');
-  const evidence = new TextInputBuilder()
-    .setCustomId('evidence')
-    .setLabel('Link ảnh/video (không bắt buộc)')
-    .setStyle(TextInputStyle.Short)
-    .setRequired(false)
-    .setMaxLength(500)
-    .setPlaceholder('https://...');
-  modal.addComponents(
-    new ActionRowBuilder().addComponents(details),
-    new ActionRowBuilder().addComponents(evidence),
-  );
-  return modal;
-}
-
-function labelForWorkflow(status) {
-  return ({ waiting_staff: '🛡️ Chờ Staff', waiting_user: '👤 Chờ member', ai_assisting: '🤖 AI hỗ trợ', resolved: '✅ Đã xử lý' })[status] || '🛡️ Chờ Staff';
-}
-
-function labelForPriority(priority) {
-  return ({ normal: '🟢 Thường', high: '🟠 Cao', urgent: '🔴 Khẩn' })[priority] || '🟢 Thường';
-}
-
-function buildStatusEmbed(ticket, clusters = []) {
-  const cluster = mergeClusters(clusters).find((item) => item.key === ticket.clusterKey) || getDefaultCluster(ticket.clusterKey);
-  return new EmbedBuilder()
-    .setColor(0x5865f2)
-    .setTitle(`📊 Ticket #${String(ticket.ticketNum).padStart(4, '0')}`)
-    .setDescription('Thông tin xử lý hiện tại của ticket.')
-    .addFields(
-      {
-        name: '📌 Tổng quan',
-        value: [
-          `• **Cụm:** ${clusterLabel(cluster)}`,
-          `• **Trạng thái:** ${labelForWorkflow(ticket.workflowStatus)}`,
-          `• **Ưu tiên:** ${labelForPriority(ticket.priority)}`,
-          `• **Staff:** ${ticket.claimerId ? `<@${ticket.claimerId}>` : 'Chưa nhận'}`,
-        ].join('\n').slice(0, 1024),
-        inline: false,
-      },
-      {
-        name: '🤖 AI & hoạt động',
-        value: [
-          `• **AI:** ${ticket.aiPaused ? '🔕 Đang tạm dừng' : '🤖 Sẵn sàng'}`,
-          `• **Số gợi ý AI:** ${String(ticket.aiReplyCount || 0)}`,
-          `• **Tin nhắn đã ghi nhận:** ${String(ticket.messageCount || 0)}`,
-        ].join('\n').slice(0, 1024),
-        inline: false,
-      },
-    )
-    .setFooter({ text: 'Ưu tiên bấm nút ở panel chính để thao tác nhanh' })
-    .setTimestamp();
+function directChatNotice(interaction) {
+  return interaction.reply({ content: 'ℹ️ Gửi mô tả và ảnh/video trực tiếp trong ticket. Staff quản lý ticket trên dashboard.', flags: MessageFlags.Ephemeral });
 }
 
 async function escalateInTicket(interaction, context) {
@@ -249,12 +195,10 @@ async function escalateInTicket(interaction, context) {
   const roleId = clusterRoleId || config.smartEscalationRoleId || config.staffRoleId || null;
   const embed = new EmbedBuilder()
     .setColor(0xed4245)
-    .setTitle('🆘 Cần Staff trực tiếp')
+    .setTitle('🙋 Đã yêu cầu staff hỗ trợ')
     .setDescription([
-      `• <@${ticket.creatorId}> vừa yêu cầu người hỗ trợ trực tiếp.`,
-      `• **Cụm:** ${clusterLabel(cluster)}`,
-      '• AI đã được tạm dừng để tránh làm phiền thêm.',
-      '• Staff có thể nhận ticket ngay từ panel phía trên.',
+      `<@${ticket.creatorId}> · ${clusterLabel(cluster)}`,
+      'Staff sẽ tiếp tục hỗ trợ tại đây.',
     ].join('\n'))
     .setFooter({ text: `Ticket #${String(ticket.ticketNum).padStart(4, '0')}` })
     .setTimestamp();
@@ -270,33 +214,29 @@ async function escalateInTicket(interaction, context) {
   }, actor(interaction));
   invalidate(interaction.channelId);
   await refreshTicketPanel(interaction.channel, updated || ticket);
-  return interaction.reply({ content: '✅ Đã gọi staff và tạm dừng AI.', flags: MessageFlags.Ephemeral });
+  return interaction.reply({ content: '✅ Đã gọi staff. Vui lòng chờ phản hồi tại đây.', flags: MessageFlags.Ephemeral });
 }
 
 async function runQuickAction(interaction, context, action) {
+  if (['add_details', 'status'].includes(action) || (action === 'ai_help' && context.config.aiAdminOnly !== false)) return directChatNotice(interaction);
   if (action === 'ai_help') {
     if (context.config.ticketRequireCluster !== false && !context.ticket.clusterKey) {
       return interaction.reply({ content: '🗺️ Hãy chọn cụm máy chủ trên ticket panel trước khi hỏi AI.', flags: MessageFlags.Ephemeral });
     }
     if (context.config.ticketAiEnabled === false || context.config.ticketAiMode === 'off') {
-      return interaction.reply({ content: 'ℹ️ AI trong ticket đang tắt. Bạn hãy chọn “Cần Staff trực tiếp”.', flags: MessageFlags.Ephemeral });
+      return interaction.reply({ content: 'ℹ️ AI đang tắt. Bạn có thể chọn “Gọi staff” để được hỗ trợ.', flags: MessageFlags.Ephemeral });
     }
     if (context.ticket.aiPaused) {
       return interaction.reply({ content: '🔕 AI đang được tạm dừng trong ticket này để staff xử lý.', flags: MessageFlags.Ephemeral });
     }
     return interaction.showModal(questionModal(context.ticket.creatorId));
   }
-  if (action === 'add_details') return interaction.showModal(detailsModal(context.ticket.creatorId));
   if (action === 'human') return escalateInTicket(interaction, context);
   if (action === 'close') {
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('ticket_close').setLabel('Chọn cách đóng').setEmoji('🔒').setStyle(ButtonStyle.Danger),
     );
     return interaction.reply({ content: 'Bấm nút dưới đây để chọn cách đóng ticket.', components: [row], flags: MessageFlags.Ephemeral });
-  }
-  if (action === 'status') {
-    const clusters = await getClusters().catch(() => []);
-    return interaction.reply({ embeds: [buildStatusEmbed(context.ticket, clusters)], flags: MessageFlags.Ephemeral });
   }
   return interaction.reply({ content: '❌ Thao tác không hợp lệ.', flags: MessageFlags.Ephemeral });
 }
@@ -353,33 +293,25 @@ export async function handleTicketClusterSelect(interaction) {
     embeds: [new EmbedBuilder()
       .setColor(Number.isFinite(parsedColor) ? parsedColor : 0x5865f2)
       .setTitle(`${cluster.emoji || '🗺️'} Đã chọn cụm ${cluster.name}`)
-      .setDescription('AI, Knowledge Base và staff routing từ giờ sẽ dùng đúng dữ liệu của cụm này.')
-      .setFooter({ text: 'Bạn có thể tiếp tục bằng các button trên ticket panel' })],
+      .setDescription('Bạn có thể bổ sung thông tin hoặc gửi câu hỏi ngay trong ticket.')],
     flags: MessageFlags.Ephemeral,
   });
 }
 
-export async function handleTicketStaffActionSelect(interaction, claimHandler) {
+export async function handleTicketStaffActionSelect(interaction) {
   const context = await loadContext(interaction);
   if (!context.ticket) return interaction.reply({ content: '❌ Không tìm thấy ticket.', flags: MessageFlags.Ephemeral });
   if (!isStaff(interaction, context.config, context.staff)) {
     return interaction.reply({ content: '❌ Menu này chỉ dành cho staff.', flags: MessageFlags.Ephemeral });
   }
   const action = interaction.values?.[0];
-  if (action === 'claim') return claimHandler(interaction);
-
-  let updated = context.ticket;
-  if (action.startsWith('priority_')) {
-    const priority = action.replace('priority_', '');
-    updated = await updateTicketPriorityByChannel(interaction.channelId, priority, actor(interaction));
-  } else if (action === 'waiting_user' || action === 'waiting_staff') {
-    updated = await updateTicketWorkflow(interaction.channelId, { workflowStatus: action }, actor(interaction));
-  } else if (action !== 'refresh') {
+  if (!['claim', 'move', 'priority_normal', 'priority_high', 'priority_urgent', 'waiting_user', 'waiting_staff', 'refresh'].includes(action)) {
     return interaction.reply({ content: '❌ Thao tác không hợp lệ.', flags: MessageFlags.Ephemeral });
   }
-  invalidate(interaction.channelId);
-  await refreshTicketPanel(interaction.channel, updated || context.ticket);
-  return interaction.reply({ content: '✅ Đã cập nhật ticket panel.', flags: MessageFlags.Ephemeral });
+  if (action === 'move' && !canMoveCurrentTicket(interaction, context)) {
+    return interaction.reply({ content: '❌ Bạn không có quyền chuyển ticket ở mục hiện tại.', flags: MessageFlags.Ephemeral });
+  }
+  return directChatNotice(interaction);
 }
 
 export async function handleTicketAiButton(interaction) {
@@ -391,6 +323,9 @@ export async function handleTicketAiButton(interaction) {
   if (interaction.user.id !== expectedUserId && !isStaff(interaction, context.config, context.staff)) {
     return interaction.reply({ content: '❌ Nút này thuộc ticket của người khác.', flags: MessageFlags.Ephemeral });
   }
+
+  if (!(await ownerOrStaff(interaction, context))) return;
+  if (context.config.aiAdminOnly !== false) return directChatNotice(interaction);
 
   if (type === 'ticket_ai_ask') {
     if (context.config.ticketAiEnabled === false || context.config.ticketAiMode === 'off' || context.ticket.aiPaused) {
@@ -426,7 +361,7 @@ export async function handleTicketAiButton(interaction) {
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('ticket_close').setLabel('Đóng ticket').setEmoji('🔒').setStyle(ButtonStyle.Success),
     );
-    return interaction.reply({ content: '✅ Tuyệt! Bạn có thể đóng ticket ngay.', components: [row], flags: MessageFlags.Ephemeral });
+    return interaction.reply({ content: '✅ Yêu cầu đã được xử lý. Bạn có thể đóng ticket.', components: [row], flags: MessageFlags.Ephemeral });
   }
   if (type === 'ticket_ai_choice') {
     const intentKey = parts[1];
@@ -449,7 +384,7 @@ export async function handleTicketAiButton(interaction) {
   }
 
   if (type === 'ticket_ai_toggle') {
-    return interaction.reply({ content: 'ℹ️ Tùy chọn “Tạm AI” đã được thay thế bằng luồng xử lý hiện tại của panel (gọi Staff/Human khi cần).', flags: MessageFlags.Ephemeral });
+    return interaction.reply({ content: 'ℹ️ Hãy chọn “Gọi staff” trên ticket để tạm dừng AI và yêu cầu hỗ trợ.', flags: MessageFlags.Ephemeral });
   }
 
   return interaction.reply({ content: '❌ Nút AI này không còn áp dụng.', flags: MessageFlags.Ephemeral });
@@ -460,11 +395,13 @@ export async function handleTicketAiQuestionModal(interaction) {
   if (interaction.user.id !== expectedUserId) return interaction.reply({ content: '❌ Form này không thuộc bạn.', flags: MessageFlags.Ephemeral });
   const context = await loadContext(interaction);
   if (!context.ticket) return interaction.reply({ content: '❌ Không tìm thấy ticket.', flags: MessageFlags.Ephemeral });
+  if (!(await ownerOrStaff(interaction, context))) return;
+  if (context.config.aiAdminOnly !== false) return directChatNotice(interaction);
   if (context.config.ticketRequireCluster !== false && !context.ticket.clusterKey) {
     return interaction.reply({ content: '🗺️ Hãy chọn cụm máy chủ trên ticket panel trước khi hỏi AI.', flags: MessageFlags.Ephemeral });
   }
   if (context.config.ticketAiEnabled === false || context.config.ticketAiMode === 'off') {
-    return interaction.reply({ content: 'ℹ️ AI trong ticket đang tắt. Bạn hãy chọn “Cần Staff trực tiếp”.', flags: MessageFlags.Ephemeral });
+    return interaction.reply({ content: 'ℹ️ AI đang tắt. Bạn có thể chọn “Gọi staff” để được hỗ trợ.', flags: MessageFlags.Ephemeral });
   }
   if (context.ticket.aiPaused) {
     return interaction.reply({ content: '🔕 AI đang được tạm dừng trong ticket này để staff xử lý.', flags: MessageFlags.Ephemeral });
@@ -479,7 +416,7 @@ export async function handleTicketAiQuestionModal(interaction) {
     config: context.config,
     explicit: true,
   });
-  return interaction.editReply({ content: result.handled ? '✅ Câu trả lời đã được cập nhật trong AI panel.' : '⚠️ AI chưa thể trả lời. Bạn có thể chọn “Cần Staff”.' });
+  return interaction.editReply({ content: result.handled ? '✅ Câu trả lời đã được gửi trong ticket.' : '⚠️ AI chưa thể trả lời. Bạn có thể chọn “Gọi staff”.' });
 }
 
 export async function handleTicketAddDetailsModal(interaction) {
@@ -488,18 +425,8 @@ export async function handleTicketAddDetailsModal(interaction) {
   if (!context.ticket || !(interaction.user.id === expectedUserId || isStaff(interaction, context.config, context.staff))) {
     return interaction.reply({ content: '❌ Form này không hợp lệ.', flags: MessageFlags.Ephemeral });
   }
-  const details = interaction.fields.getTextInputValue('details')?.trim() || '';
-  const evidence = interaction.fields.getTextInputValue('evidence')?.trim() || '';
-  const summary = [context.ticket.aiSummary, `**Bổ sung:** ${details}`, evidence ? `**Bằng chứng:** ${evidence}` : '']
-    .filter(Boolean).join('\n').slice(0, 1800);
-  const updated = await updateTicketWorkflow(interaction.channelId, {
-    aiSummary: summary,
-    workflowStatus: 'waiting_staff',
-    lastUserMessageAt: new Date().toISOString(),
-  }, actor(interaction));
-  invalidate(interaction.channelId);
-  await refreshTicketPanel(interaction.channel, updated || context.ticket);
-  return interaction.reply({ content: '✅ Đã thêm thông tin vào ticket panel. Ảnh/video có thể gửi trực tiếp trong channel.', flags: MessageFlags.Ephemeral });
+  if (!(await ownerOrStaff(interaction, context))) return;
+  return directChatNotice(interaction);
 }
 
 export function logTicketInteractionError(error) {
@@ -521,7 +448,7 @@ export async function handleTicketMoveButton(interaction) {
     return interaction.reply({ content: 'ℹ️ Không có mục phù hợp khác để chuyển ticket này.', flags: MessageFlags.Ephemeral });
   }
   return interaction.reply({
-    content: `📦 **Move Ticket #${String(context.ticket.ticketNum).padStart(4, '0')}**\nHiện tại: **${context.ticket.option?.emoji || '🎫'} ${context.ticket.option?.name || 'Không rõ'}**${menu.pages > 1 ? ` · Trang ${menu.page + 1}/${menu.pages}` : ''}`,
+    content: `📦 **Chuyển ticket #${String(context.ticket.ticketNum).padStart(4, '0')}**\nHiện tại: **${context.ticket.option?.emoji || '🎫'} ${context.ticket.option?.name || 'Không rõ'}**${menu.pages > 1 ? ` · Trang ${menu.page + 1}/${menu.pages}` : ''}`,
     components: menu.components,
     flags: MessageFlags.Ephemeral,
   });
@@ -535,7 +462,7 @@ export async function handleTicketMovePage(interaction) {
   const page = Number(interaction.customId.split(':')[1] || 0);
   const menu = await buildMoveComponents(context, page);
   return interaction.update({
-    content: `📦 **Move Ticket #${String(context.ticket.ticketNum).padStart(4, '0')}**\nHiện tại: **${context.ticket.option?.emoji || '🎫'} ${context.ticket.option?.name || 'Không rõ'}** · Trang ${menu.page + 1}/${menu.pages}`,
+    content: `📦 **Chuyển ticket #${String(context.ticket.ticketNum).padStart(4, '0')}**\nHiện tại: **${context.ticket.option?.emoji || '🎫'} ${context.ticket.option?.name || 'Không rõ'}** · Trang ${menu.page + 1}/${menu.pages}`,
     components: menu.components,
   });
 }
@@ -605,7 +532,7 @@ export async function handleTicketMoveSelect(interaction) {
           `**Thực hiện bởi:** <@${interaction.user.id}>`,
           context.ticket.clusterKey ? `**Cụm:** ${clusterLabel(cluster)}` : null,
         ].filter(Boolean).join('\n'))
-        .setFooter({ text: `Ticket #${String(context.ticket.ticketNum).padStart(4, '0')} • Lịch sử move đã được lưu` })
+        .setFooter({ text: `Ticket #${String(context.ticket.ticketNum).padStart(4, '0')}` })
         .setTimestamp()],
       allowedMentions: { users: [interaction.user.id] },
     }).catch(() => {});
@@ -629,3 +556,126 @@ export async function handleTicketMoveSelect(interaction) {
     });
   }
 }
+
+export async function handleTicketTransferButton(interaction) {
+  const context = await loadContext(interaction);
+  if (!context.ticket) return interaction.reply({ content: '❌ Không tìm thấy ticket.', flags: MessageFlags.Ephemeral });
+  if (!isStaff(interaction, context.config, context.staff)) {
+    return interaction.reply({ content: '❌ Chỉ staff phụ trách được sử dụng tính năng chuyển giao ticket!', flags: MessageFlags.Ephemeral });
+  }
+
+  const modal = new ModalBuilder()
+    .setCustomId(`ticket_transfer_modal:${interaction.channelId}`)
+    .setTitle(`🔄 Bàn giao Ticket #${String(context.ticket.ticketNum).padStart(4, '0')}`);
+
+  const targetStaffInput = new TextInputBuilder()
+    .setCustomId('target_staff')
+    .setLabel('Staff tiếp nhận')
+    .setStyle(TextInputStyle.Short)
+    .setPlaceholder('Nhập Discord ID hoặc @mention của staff tiếp nhận')
+    .setRequired(true)
+    .setMaxLength(64);
+
+  const reasonInput = new TextInputBuilder()
+    .setCustomId('reason')
+    .setLabel('Lý do bàn giao')
+    .setStyle(TextInputStyle.Short)
+    .setPlaceholder('Lý do: Hết ca trực / Đổi ca / Cần chuyên môn sâu...')
+    .setRequired(true)
+    .setMaxLength(200);
+
+  const noteInput = new TextInputBuilder()
+    .setCustomId('internal_note')
+    .setLabel('Ghi chú nội bộ cho staff mới')
+    .setStyle(TextInputStyle.Paragraph)
+    .setPlaceholder('Tóm tắt vấn đề, các bước đã kiểm tra và dặn dò cho đồng nghiệp...')
+    .setRequired(false)
+    .setMaxLength(1000);
+
+  modal.addComponents(
+    new ActionRowBuilder().addComponents(targetStaffInput),
+    new ActionRowBuilder().addComponents(reasonInput),
+    new ActionRowBuilder().addComponents(noteInput),
+  );
+
+  return interaction.showModal(modal);
+}
+
+export async function handleTicketTransferModalSubmit(interaction) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const context = await loadContext(interaction);
+  if (!context.ticket) return interaction.editReply({ content: '❌ Không tìm thấy ticket.' });
+  if (!isStaff(interaction, context.config, context.staff)) {
+    return interaction.editReply({ content: '❌ Chỉ staff phụ trách được sử dụng tính năng chuyển giao ticket!' });
+  }
+
+  const rawTarget = interaction.fields.getTextInputValue('target_staff') || '';
+  const reason = (interaction.fields.getTextInputValue('reason') || '').trim();
+  const internalNote = (interaction.fields.getTextInputValue('internal_note') || '').trim();
+
+  const targetDiscordId = rawTarget.replace(/[<@!>]/g, '').trim();
+  if (!/^\d{15,25}$/.test(targetDiscordId)) {
+    return interaction.editReply({ content: '❌ Discord ID hoặc @mention không hợp lệ. Vui lòng nhập đúng ID hoặc tag người dùng.' });
+  }
+
+  const staffList = await getStaff().catch(() => []);
+  const targetStaff = staffList.find((s) => s.discordId === targetDiscordId);
+  if (!targetStaff) {
+    return interaction.editReply({ content: `❌ Không tìm thấy thành viên staff có ID ${targetDiscordId} trong danh sách quản trị viên/staff của hệ thống.` });
+  }
+
+  if (context.ticket.claimerId === targetDiscordId) {
+    return interaction.editReply({ content: '❌ Ticket đã và đang được phụ trách bởi staff này.' });
+  }
+
+  try {
+    const previousClaimerId = context.ticket.claimerId;
+    await assignTicketByChannel(interaction.channelId, targetStaff.discordId, actor(interaction));
+    await updateTicketWorkflow(interaction.channelId, {
+      workflowStatus: 'waiting_staff',
+      aiPaused: true,
+      lastStaffMessageAt: new Date().toISOString(),
+    }, actor(interaction)).catch(() => {});
+
+    // Cập nhật quyền kênh Discord cho staff mới
+    if (interaction.channel?.permissionOverwrites?.edit) {
+      await interaction.channel.permissionOverwrites.edit(targetStaff.discordId, {
+        ViewChannel: true,
+        SendMessages: true,
+        ReadMessageHistory: true,
+        AttachFiles: true,
+      }).catch((e) => logger.warn('Không thể gán quyền kênh cho staff mới:', e.message));
+    }
+
+    // Gửi thông báo chuyển giao vào kênh và ping staff mới
+    const transferEmbed = new EmbedBuilder()
+      .setColor(0x5865f2)
+      .setTitle('🔄 Ticket Đã Được Bàn Giao')
+      .setDescription([
+        `• **Từ:** ${previousClaimerId ? `<@${previousClaimerId}>` : `<@${interaction.user.id}>`}`,
+        `• **Đến:** <@${targetStaff.discordId}>`,
+        `• **Lý do:** ${reason}`,
+        internalNote ? `• **Ghi chú nội bộ:**\n> ${internalNote.split('\n').join('\n> ')}` : null,
+      ].filter(Boolean).join('\n'))
+      .setFooter({ text: `Bàn giao bởi ${interaction.user.username} • #${String(context.ticket.ticketNum).padStart(4, '0')}` })
+      .setTimestamp();
+
+    await interaction.channel.send({
+      content: `<@${targetStaff.discordId}> Bạn đã được bàn giao ticket này.`,
+      embeds: [transferEmbed],
+      allowedMentions: { users: [targetStaff.discordId] },
+    }).catch(() => {});
+
+    invalidate(interaction.channelId);
+    const refreshed = await getTicketByChannel(interaction.channelId).catch(() => null);
+    await refreshTicketPanel(interaction.channel, refreshed || { ...context.ticket, claimerId: targetStaff.discordId, claimerName: targetStaff.username });
+
+    return interaction.editReply({
+      content: `✅ Đã bàn giao ticket thành công cho <@${targetStaff.discordId}>!`,
+    });
+  } catch (error) {
+    logger.error('Lỗi khi bàn giao ticket:', error.message);
+    return interaction.editReply({ content: `❌ Không thể bàn giao ticket: ${error.message || 'Lỗi hệ thống'}` });
+  }
+}
+

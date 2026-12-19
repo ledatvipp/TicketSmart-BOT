@@ -15,13 +15,13 @@ import {
   TextInputStyle,
   MessageFlags,
 } from 'discord.js';
-import apiClient, { claimTicket, closeTicket, getAllClusters, getAllOptions, getConfig, appendMessagesBulk, getStaff, updateTicketWorkflow } from '../utils/api.js';
+import apiClient, { claimTicket, closeTicket, getConfig, appendMessagesBulk, getStaff, updateTicketWorkflow } from '../utils/api.js';
 import { lookupTicket, invalidate } from '../utils/ticketCache.js';
 import { renameTicketChannel, sendCloseLog } from './ticketManager.js';
 import { sendRatingDM } from './ratingHandler.js';
 import logger from '../utils/logger.js';
 import { refreshTicketPanel } from './ticketPanel.js';
-import { isConfiguredTicketCategory } from '../utils/ticketCategories.js';
+import { closingNotice, finalizeClosedTicketChannel } from './closedTicketChannel.js';
 
 const CLOSE_PRESETS = {
   success: {
@@ -98,7 +98,7 @@ export async function handleClaimButton(interaction) {
     }, { discordId: claimerId, username: claimerName, role: 'STAFF' });
     invalidate(channel.id);
 
-    await renameTicketChannel(channel, claimerName, ticket.ticketNum);
+    await renameTicketChannel(channel, claimerName, ticket.ticketNum, ticket.priority || 'normal');
 
     // Cập nhật panel duy nhất thay vì tạo thêm nhiều tin nhắn.
     await refreshTicketPanel(channel, updatedTicket || { ...ticket, claimerId, claimerName, status: 'claimed' });
@@ -259,7 +259,7 @@ async function finalizeClose(interaction, { closeType, reason }, options = {}) {
     const closingEmbed = new EmbedBuilder()
       .setColor(Colors.Red)
       .setTitle('🔒 Đang Đóng Ticket...')
-      .setDescription(`Đóng bởi <@${user.id}>.${reason ? `\n\n**Kết quả:** ${reason}` : ''}\n\nChannel sẽ xóa sau **5 giây**.`)
+      .setDescription(`Đóng bởi <@${user.id}>.${reason ? `\n\n**Kết quả:** ${reason}` : ''}\n\n${closingNotice(cfg)}`)
       .setTimestamp();
     await channel.send({ embeds: [closingEmbed] }).catch(() => {});
     await interaction.editReply({ content: 'Ticket đang được đóng...' });
@@ -326,34 +326,8 @@ async function finalizeClose(interaction, { closeType, reason }, options = {}) {
 
     logger.ticket('ĐÓNG', ticket.ticketNum, `bởi ${user.username}`);
 
-    // Snapshot category trước khi xóa channel
-    const parentCategory = channel.parent;
-
-    setTimeout(async () => {
-      try {
-        await channel.delete(`Ticket #${ticket.ticketNum} đã đóng`);
-      } catch (e) {
-        logger.error('Lỗi xóa channel:', e.message);
-        return;
-      }
-
-      // Auto-delete category nếu trống — bỏ qua nếu user đã set discordCategoryId
-      // (category do họ tự quản lý, không tự xóa)
-      if (!parentCategory) return;
-      const [options, clusters] = await Promise.all([getAllOptions().catch(() => []), getAllClusters().catch(() => [])]);
-      if (isConfiguredTicketCategory(parentCategory.id, { options: [ticket.option, ...options], clusters })) return;
-
-      // Cache có thể chưa kịp update sau channel.delete() → filter manually
-      const remaining = parentCategory.children.cache.filter((c) => c.id !== channel.id);
-      if (remaining.size > 0) return;
-
-      try {
-        await parentCategory.delete(`Category trống sau khi đóng ticket #${ticket.ticketNum}`);
-        logger.info(`Đã xóa category trống: "${parentCategory.name}"`);
-      } catch (e) {
-        logger.warn(`Lỗi xóa category "${parentCategory.name}":`, e.message);
-      }
-    }, 5000);
+    // Xóa ngay (sau 5s) hoặc lưu trữ N giờ rồi để Auto Cleanup xóa — tùy closedTicketRetentionHours.
+    await finalizeClosedTicketChannel({ channel, ticket, cfg, reason: `Ticket #${ticket.ticketNum} đã đóng` });
   } catch (error) {
     logger.error('Lỗi đóng ticket:', error.message);
     try { await interaction.editReply({ content: '❌ Có lỗi khi đóng. Thử lại!' }); } catch {}

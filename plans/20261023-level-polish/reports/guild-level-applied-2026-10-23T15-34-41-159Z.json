@@ -1,0 +1,150 @@
+{
+  "guildId": "1390328557040828569",
+  "proof": {
+    "bot": {
+      "id": "1503783711815241748",
+      "username": "IS7MC NETWORK",
+      "memberId": "1503783711815241748",
+      "highestRole": {
+        "id": "1390328557066256462",
+        "name": "Bot",
+        "position": 44
+      }
+    },
+    "verifiedRole": {
+      "id": "1543196526946291783",
+      "name": "Xác thực",
+      "position": 13
+    },
+    "channel": {
+      "id": "1509925929722445864",
+      "name": "┃💭┃ᴄʜᴀᴛ",
+      "type": 0,
+      "parentId": "1390328557695143950"
+    }
+  },
+  "backup": "C:\\Users\\hp\\IdeaProjects\\Discord\\discord-bot-production\\backups\\chat-level-setup\\2026-10-23T15-34-41-159Z\\before.sqlite",
+  "created": [
+    {
+      "id": "1563214090766393464",
+      "name": "Level • Huyền Thoại",
+      "permissions": "0"
+    },
+    {
+      "id": "1563214093278777495",
+      "name": "Level • Kim Cương",
+      "permissions": "0"
+    },
+    {
+      "id": "1563214095937835167",
+      "name": "Level • Bạch Kim",
+      "permissions": "0"
+    },
+    {
+      "id": "1563214098458742804",
+      "name": "Level • Vàng",
+      "permissions": "0"
+    },
+    {
+      "id": "1563214100379738262",
+      "name": "Level • Bạc",
+      "permissions": "0"
+    },
+    {
+      "id": "1563214102480953545",
+      "name": "Level • Đồng",
+      "permissions": "0"
+    }
+  ],
+  "configHash": "5fdbb4dd7a6b7963a0a94db1d643b5efca1ec7f99b703bd3bd55e44618a2b951",
+  "config": {
+    "version": 1,
+    "enabled": true,
+    "requiredVerifiedRoleIds": [
+      "1543196526946291783"
+    ],
+    "allowedChannelIds": [
+      "1509925929722445864"
+    ],
+    "xpPerMessage": 20,
+    "minContentLength": 10,
+    "cooldownSeconds": 60,
+    "similarityWindow": 10,
+    "similarityThreshold": 0.7,
+    "profanityTerms": [
+      "đm",
+      "dmm",
+      "dcm",
+      "vcl",
+      "clm",
+      "fuck",
+      "shit",
+      "bitch"
+    ],
+    "profanityXpMultiplier": 0.5,
+    "levelRoles": [
+      {
+        "minLevel": 1,
+        "roleId": "1563214102480953545"
+      },
+      {
+        "minLevel": 5,
+        "roleId": "1563214100379738262"
+      },
+      {
+        "minLevel": 15,
+        "roleId": "1563214098458742804"
+      },
+      {
+        "minLevel": 30,
+        "roleId": "1563214095937835167"
+      },
+      {
+        "minLevel": 50,
+        "roleId": "1563214093278777495"
+      },
+      {
+        "minLevel": 75,
+        "roleId": "1563214090766393464"
+      }
+    ],
+    "rewardSpins": 0,
+    "rewardMilestones": [],
+    "minecraftServiceId": "default",
+    "maxRewardAttempts": 12,
+    "rewardRetryBaseSeconds": 60,
+    "announcementEnabled": true,
+    "announcementChannelId": "1509925929722445864",
+    "imageEnabled": true,
+    "accentColor": "#5865F2",
+    "adminRoleIds": [],
+    "globalXpMultiplier": 1,
+    "roleMultipliers": [],
+    "streakBonusEnabled": true,
+    "chatGames": {
+      "enabled": false,
+      "channelId": null,
+      "fallbackChannelName": "chat-chung",
+      "intervalMinMinutes": 25,
+      "intervalMaxMinutes": 35,
+      "answerWindowSeconds": 60,
+      "bonusExperienceMin": 50,
+      "bonusExperienceMax": 60,
+      "categories": [
+        "minecraft",
+        "vietnam",
+        "arithmetic"
+      ],
+      "noRepeatWindow": 10,
+      "maxAttemptsPerUser": 5,
+      "attemptCooldownSeconds": 1,
+      "requireVerifiedRole": true,
+      "announceExpiredAnswer": true,
+      "leaderboardLimit": 10
+    }
+  },
+  "runtime": "not started; activation unverified",
+  "messagesSent": 0,
+  "memberEdits": 0,
+  "financialGrants": 0
+}

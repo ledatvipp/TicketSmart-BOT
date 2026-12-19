@@ -9,7 +9,7 @@ export function staffCanAccessMoveOption(staff, optionId) {
   const allowed = Array.isArray(staff?.allowedOptions)
     ? staff.allowedOptions.map(String)
     : parseCsvIds(staff?.allowedOptions);
-  return allowed.length === 0 || allowed.includes(String(optionId));
+  return allowed.includes(String(optionId));
 }
 
 export function optionSupportsMoveCluster(option, clusterKey) {

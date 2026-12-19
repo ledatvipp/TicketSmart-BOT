@@ -1,0 +1,26 @@
+{
+  "status": 200,
+  "success": true,
+  "data": {
+    "ok": true,
+    "provider": "openrouter",
+    "model": "anthropic/claude-haiku-5.5",
+    "requestedModel": "anthropic/claude-haiku-5.5",
+    "modelUsed": "anthropic/claude-haiku-5.5",
+    "fallbackUsed": false,
+    "keySource": "dashboard",
+    "response": "OK",
+    "requestId": "gen-1791641654-oxu8l5bSpQA2yVNJwwhm",
+    "attempts": 1,
+    "latencyMs": 2572,
+    "usage": {
+      "inputTokens": 18,
+      "outputTokens": 4,
+      "totalTokens": 22,
+      "reasoningTokens": 0
+    },
+    "tokenStats": {
+      "contextType": "DEFAULT"
+    }
+  }
+}

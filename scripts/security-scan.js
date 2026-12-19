@@ -25,6 +25,10 @@ async function walk(path) {
     { name: 'Dynamic code execution', regex: /\b(?:eval|Function)\s*\(/g },
     { name: 'Auth token persisted to localStorage', regex: /localStorage\.setItem\s*\(\s*['\"](?:token|refreshToken|accessToken|user)['\"]/gi },
     { name: 'Unsafe 50 MB JSON body limit', regex: /express\.json\s*\(\s*\{[^}]*limit\s*:\s*['\"]50mb['\"]/gis },
+    { name: 'Shell command built from template literal', regex: /\bexecSync\s*\(\s*`|(?<![.\w])exec\s*\(\s*`/g },
+    { name: 'TLS certificate verification disabled', regex: /rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTH[O]RIZED/g },
+    { name: 'CORS wildcard origin', regex: /\borigin\s*:\s*['\"]\*['\"]/g },
+    { name: 'Hardcoded Discord bot token', regex: /\b[MNO][A-Za-z\d_-]{23,27}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,}\b/g },
   ];
   for (const rule of rules) {
     for (const match of source.matchAll(rule.regex)) {

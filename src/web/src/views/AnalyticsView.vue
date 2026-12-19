@@ -1,27 +1,23 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue';
 import { StatsAPI, RatingsAPI } from '../api/endpoints';
-import { useToast } from '../stores/toast';
+import { useAuth } from '../stores/auth';
 import StButton from '../components/StButton.vue';
 
-const toast = useToast();
-const exporting = ref(false);
-const exportingMoves = ref(false);
+const auth = useAuth();
 const heatmap = ref(null);
 const top = ref([]);
 const dist = ref(null);
 const tags = ref([]);
 const ratings = ref(null);
-const moveStats = ref(null);
 
 onMounted(async () => {
-  const [hm, tr, ds, tc, rt, mv] = await Promise.all([
+  const [hm, tr, ds, tc, rt] = await Promise.all([
     StatsAPI.heatmap(30), StatsAPI.topRequesters(10),
     StatsAPI.distribution(), StatsAPI.tagCloud(),
     RatingsAPI.list({ limit: 50 }),
-    StatsAPI.moves(30).catch(() => null),
   ]);
-  heatmap.value = hm; top.value = tr; dist.value = ds; tags.value = tc; ratings.value = rt; moveStats.value = mv;
+  heatmap.value = hm; top.value = tr; dist.value = ds; tags.value = tc; ratings.value = rt;
 });
 
 const heatmapMax = computed(() => {
@@ -33,45 +29,17 @@ const heatmapMax = computed(() => {
 
 const DAY_NAMES = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
 
-function downloadResponseBlob(response, fallbackName) {
-  const url = URL.createObjectURL(response.data);
-  try {
-    const disposition = String(response.headers?.['content-disposition'] || '');
-    const match = disposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
-    const filename = match ? decodeURIComponent(match[1].replace(/"/g, '').trim()) : fallbackName;
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = filename;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 1_000);
-  }
-}
-
-async function exportCsv() {
-  if (exporting.value) return;
-  exporting.value = true;
-  try {
-    downloadResponseBlob(await StatsAPI.downloadCsv(), `tickets-${Date.now()}.csv`);
-  } catch (error) {
-    toast.error(error.response?.data?.message || 'Không thể export CSV');
-  } finally {
-    exporting.value = false;
-  }
-}
-
-async function exportMoveCsv() {
-  if (exportingMoves.value) return;
-  exportingMoves.value = true;
-  try {
-    downloadResponseBlob(await StatsAPI.downloadMoveCsv(30), `ticket-moves-${Date.now()}.csv`);
-  } catch (error) {
-    toast.error(error.response?.data?.message || 'Không thể export lịch sử move');
-  } finally {
-    exportingMoves.value = false;
-  }
+function exportCsv() {
+  const url = StatsAPI.exportUrl();
+  // Authenticated CSV — fetch with token + trigger download
+  fetch(url, { headers: { Authorization: `Bearer ${auth.token}` } })
+    .then((r) => r.blob())
+    .then((blob) => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `tickets-${Date.now()}.csv`;
+      a.click();
+    });
 }
 
 const maxTag = computed(() => Math.max(1, ...(tags.value || []).map((t) => t.count)));
@@ -86,10 +54,7 @@ function tagSize(count) {
       <h1 class="page-title">Analytics</h1>
       <p class="page-sub">Phân tích sâu hệ thống ticket</p>
     </div>
-    <div class="flex" style="gap:8px;">
-      <StButton variant="secondary" :disabled="exportingMoves" @click="exportMoveCsv">{{ exportingMoves ? 'Đang xuất...' : '📦 Export Move CSV' }}</StButton>
-      <StButton variant="primary" :disabled="exporting" @click="exportCsv">{{ exporting ? 'Đang xuất...' : '📥 Export Ticket CSV' }}</StButton>
-    </div>
+    <StButton variant="primary" @click="exportCsv">📥 Export CSV</StButton>
   </div>
 
   <!-- Heatmap -->
@@ -162,44 +127,6 @@ function tagSize(count) {
         </div>
       </div>
     </div>
-  </div>
-
-  <!-- Ticket routing / move analytics -->
-  <div class="card mt-4">
-    <div class="flex" style="justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
-      <div>
-        <h3 style="margin:0;">📦 Ticket routing — Move history (30d)</h3>
-        <div class="muted text-xs mt-2">Dùng để phát hiện mục tạo ticket dễ bị chọn nhầm và luồng chuyển giữa các đội xử lý.</div>
-      </div>
-      <span v-if="moveStats?.truncated" class="badge badge-gray">Đang hiển thị tối đa 10.000 lượt move</span>
-    </div>
-    <div v-if="!moveStats" class="empty">Chưa có dữ liệu routing</div>
-    <template v-else>
-      <div class="stat-grid" style="margin-bottom:14px;">
-        <div class="stat-card"><div class="label">Lượt move</div><div class="value">{{ moveStats.totalMoves || 0 }}</div></div>
-        <div class="stat-card"><div class="label">Ticket từng move</div><div class="value">{{ moveStats.movedTickets || 0 }}</div></div>
-        <div class="stat-card"><div class="label">Tỷ lệ ticket cần phân luồng</div><div class="value">{{ moveStats.moveRatePercent || 0 }}%</div><div class="sub">{{ moveStats.movedOpenedTickets || 0 }}/{{ moveStats.openedTickets || 0 }} ticket mở trong 30d</div></div>
-        <div class="stat-card"><div class="label">Move nhiều lần</div><div class="value">{{ moveStats.repeatedMoveTickets || 0 }}</div><div class="sub">max {{ moveStats.maxMovesOnSingleTicket || 0 }} lần / ticket</div></div>
-      </div>
-
-      <div class="grid-2">
-        <div>
-          <div style="font-size:12px;font-weight:700;margin-bottom:8px;">Top luồng chuyển</div>
-          <div v-if="!moveStats.topTransitions?.length" class="muted text-sm">Chưa có transition.</div>
-          <div v-for="route in moveStats.topTransitions?.slice(0, 10) || []" :key="`${route.fromOptionId}-${route.toOptionId}`" style="display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid var(--line-1);font-size:12px;">
-            <span><strong>{{ route.fromOptionName }}</strong> → <strong>{{ route.toOptionName }}</strong></span>
-            <span class="badge badge-gray">{{ route.count }}</span>
-          </div>
-        </div>
-        <div>
-          <div style="font-size:12px;font-weight:700;margin-bottom:8px;">Top staff phân luồng</div>
-          <div v-if="!moveStats.topMovers?.length" class="muted text-sm">Chưa có dữ liệu staff.</div>
-          <div v-for="staff in moveStats.topMovers?.slice(0, 10) || []" :key="staff.discordId" style="display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid var(--line-1);font-size:12px;">
-            <span>{{ staff.username }}</span><span class="badge badge-gray">{{ staff.count }}</span>
-          </div>
-        </div>
-      </div>
-    </template>
   </div>
 
   <!-- Tag cloud -->

@@ -1,0 +1,20 @@
+{
+  "aiAdminOnly": true,
+  "smartSupportEnabled": true,
+  "smartSupportChannelIds": "1509925929722445864,1412018905399951431,1480113802761732187,1493617706010935457,1500489563477639208,1502994644450152551",
+  "smartKnowledgeEnabled": true,
+  "smartKnowledgeThreshold": 0.85,
+  "smartEvidenceMinTopGap": 0.15,
+  "smartAiEnabled": false,
+  "smartKnowledgeAiEnabled": false,
+  "ticketAiEnabled": false,
+  "ticketAiMode": "off",
+  "ticketAiTriageEnabled": false,
+  "ticketAiAutoSummary": false,
+  "smartLearnEnabled": true,
+  "smartLearnNotifyUser": false,
+  "smartLearnFromResolvedTickets": true,
+  "conversationLearningConfig": "{\"enabled\":true,\"channelIds\":[\"1509925929722445864\",\"1412018905399951431\",\"1480113802761732187\",\"1493617706010935457\",\"1500489563477639208\",\"1502994644450152551\"],\"helperRoleIds\":[\"1390328557066256464\"],\"idleSeconds\":30,\"maxMessages\":50}",
+  "moderationConfig": "{\"version\":1,\"enabled\":true,\"channelIds\":[\"1509925929722445864\",\"1412018905399951431\",\"1480113802761732187\",\"1493617706010935457\",\"1500489563477639208\",\"1502994644450152551\"],\"logChannelId\":null,\"exemptRoleIds\":[],\"blockedDomains\":[],\"allowedInviteCodes\":[],\"blockExternalInvites\":true,\"aiEnabled\":false,\"remindersEnabled\":true,\"autoDeleteSpam\":true,\"autoTimeoutSpam\":false,\"slowmodeEnabled\":false,\"spamSimilarity\":0.9,\"spamConfidence\":0.95,\"reviewConfidence\":0.8,\"incidentQuietSeconds\":60,\"evidenceRetentionDays\":30,\"metadataRetentionDays\":90}",
+  "aiChatConfig": "{\"enabled\":false,\"channelIds\":[],\"style\":\"friendly\",\"customPrompt\":\"\",\"cooldownSeconds\":30,\"maxContextMessages\":6,\"ttlMinutes\":15,\"maxAnswerChars\":1800}"
+}

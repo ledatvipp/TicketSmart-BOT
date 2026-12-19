@@ -1,0 +1,165 @@
+import { EmbedBuilder } from 'discord.js';
+import { getConfig } from '../utils/api.js';
+import logger from '../utils/logger.js';
+import {
+  categoryMeta,
+  chatGameAnswerForDisplay,
+  createDueChatGameRound,
+  expireDueChatGameRounds,
+  getChatGameRoundsNeedingPresentation,
+  getChatGameOpenRoundsNeedingMessage,
+  cancelStaleChatGameRounds,
+  markChatGamePresentationUpdated,
+  openChatGameRound,
+  attachChatGameQuestionMessage,
+} from '../../services/chatGameService.js';
+
+let timer = null;
+let initialTimer = null;
+let running = false;
+
+async function resolveGameChannel(client, guild, games) {
+  if (games.channelId) {
+    return guild.channels.cache.get(games.channelId)
+      || await guild.channels.fetch(games.channelId).catch(() => null);
+  }
+  const matches = guild.channels.cache.filter((channel) => channel.type === 0 && channel.name === games.fallbackChannelName);
+  return matches.size === 1 ? matches.first() : null;
+}
+
+function questionEmbed(round, games) {
+  const meta = categoryMeta(round.category);
+  const accent = Number.parseInt(String(games.accentColor || '').replace('#', ''), 16);
+  return new EmbedBuilder()
+    .setColor(Number.isFinite(accent) ? accent : meta.color)
+    .setAuthor({ name: `${meta.emoji} CHATGAMES • ${meta.label}` })
+    .setTitle('🎯 Câu hỏi nhanh — ai sẽ là người đầu tiên?')
+    .setDescription(`## ${round.questionText}\n\n💬 Gõ câu trả lời ngay trong kênh này!\n🏆 Người đúng đầu tiên nhận **+${round.bonusExperience} EXP**\n⏳ Thời gian: **${games.answerWindowSeconds} giây**`)
+    .setFooter({ text: `ChatGame round ${round.id} • Không spam đáp án` })
+    .setTimestamp();
+}
+
+function winnerEmbed(round) {
+  const meta = categoryMeta(round.category);
+  return new EmbedBuilder()
+    .setColor(0x57F287)
+    .setAuthor({ name: `${meta.emoji} CHATGAMES • ${meta.label}` })
+    .setTitle('🏆 Đã tìm thấy người chiến thắng!')
+    .setDescription(`Xin chúc mừng <@${round.winnerUserId}> đã trả lời chính xác đầu tiên! 🎉`)
+    .addFields(
+      { name: '⚡ Tốc độ', value: `**${round.winnerResponseMs ?? 0} ms**`, inline: true },
+      { name: '✨ EXP nhận được', value: `**+${round.bonusExperience} EXP**`, inline: true },
+    )
+    .setFooter({ text: `ChatGame round ${round.id} • Phản xạ quá nhanh!` })
+    .setTimestamp();
+}
+
+function expiredEmbed(round, games) {
+  const meta = categoryMeta(round.category);
+  const answer = games.announceExpiredAnswer ? `\n\n✅ Đáp án: **${chatGameAnswerForDisplay(round)}**` : '';
+  return new EmbedBuilder()
+    .setColor(0x95A5A6)
+    .setAuthor({ name: `${meta.emoji} CHATGAMES • ${meta.label}` })
+    .setTitle('⌛ Hết giờ mất rồi!')
+    .setDescription(`Chưa có ai trả lời đúng trong thời gian quy định.${answer}\n\nĐừng lo, câu hỏi tiếp theo sẽ xuất hiện sau nhé! 🎮`)
+    .setFooter({ text: `ChatGame round ${round.id}` })
+    .setTimestamp();
+}
+
+async function updatePresentation(channel, round, games) {
+  if (!round.questionMessageId) return;
+  const message = await channel.messages.fetch(round.questionMessageId).catch(() => null);
+  if (!message?.edit) {
+    // The original prompt may have been deleted; mark it reconciled so the
+    // scheduler does not retry the same terminal round forever.
+    await markChatGamePresentationUpdated(round.id);
+    return;
+  }
+  const embed = round.status === 'WON' ? winnerEmbed(round) : expiredEmbed(round, games);
+  await message.edit({ embeds: [embed], components: [], allowedMentions: { parse: [], users: round.winnerUserId ? [round.winnerUserId] : [] } });
+  await markChatGamePresentationUpdated(round.id);
+}
+
+async function recoverPending(channel, pending, config) {
+  const recent = await channel.messages.fetch({ limit: 30 }).catch(() => null);
+  const marker = `ChatGame round ${pending.id}`;
+  const message = recent?.find((item) => item.author?.bot && item.embeds?.some((embed) => String(embed.footer?.text || '').includes(marker)));
+  if (message) {
+    await openChatGameRound({ roundId: pending.id, questionMessageId: message.id, now: message.createdAt, config });
+    return;
+  }
+  // Keep a fresh pending row for the next reconciliation tick. If Discord send
+  // succeeded but the bot crashed before OPEN was persisted, the marker may be
+  // outside the newest message page; cancel only after a conservative grace period.
+  const createdAt = new Date(pending.createdAt || pending.scheduledAt || Date.now()).getTime();
+  if (Date.now() - createdAt > 2 * 60_000) {
+    await import('../../services/chatGameService.js').then(({ cancelChatGameRound }) => cancelChatGameRound({ roundId: pending.id, config }));
+  }
+}
+
+async function tick(client) {
+  if (running) return;
+  running = true;
+  try {
+    const response = await getConfig().catch(() => null);
+    const cfg = response?.data || response || {};
+    const levelConfig = cfg.chatLevelConfig || {};
+    const games = levelConfig.chatGames || {};
+    if (!games.enabled) {
+      if (process.env.GUILD_ID) await cancelStaleChatGameRounds({ guildId: process.env.GUILD_ID });
+      return;
+    }
+    const configuredGuildId = String(cfg.guildId || process.env.GUILD_ID || '');
+    const guilds = configuredGuildId
+      ? [client.guilds.cache.get(configuredGuildId)].filter(Boolean)
+      : [];
+    for (const guild of guilds) {
+      const channel = await resolveGameChannel(client, guild, games);
+      if (!channel?.isTextBased?.()) continue;
+      await cancelStaleChatGameRounds({ guildId: guild.id, channelId: channel.id });
+      const pending = await import('../../services/chatGameService.js').then(({ getPendingChatGameRounds }) => getPendingChatGameRounds(guild.id, channel.id));
+      for (const round of pending) {
+        await recoverPending(channel, round, levelConfig);
+      }
+      const openWithoutMessage = await getChatGameOpenRoundsNeedingMessage(guild.id, channel.id);
+      for (const round of openWithoutMessage) {
+        const recent = await channel.messages.fetch({ limit: 30 }).catch(() => null);
+        const marker = `ChatGame round ${round.id}`;
+        const message = recent?.find((item) => item.author?.bot && item.embeds?.some((embed) => String(embed.footer?.text || '').includes(marker)));
+        if (message) await attachChatGameQuestionMessage(round.id, message.id);
+      }
+      await expireDueChatGameRounds({ guildId: guild.id, channelId: channel.id, config: levelConfig });
+      const terminal = await getChatGameRoundsNeedingPresentation(guild.id, channel.id);
+      for (const round of terminal) await updatePresentation(channel, round, games).catch((error) => logger.warn('[ChatGames] presentation:', error.message));
+      const created = await createDueChatGameRound({ guildId: guild.id, channelId: channel.id, config: levelConfig });
+      if (created.created) {
+        try {
+          await openChatGameRound({ roundId: created.round.id, config: levelConfig });
+          const message = await channel.send({ embeds: [questionEmbed(created.round, games)], allowedMentions: { parse: [] } });
+          await attachChatGameQuestionMessage(created.round.id, message.id);
+        } catch (error) {
+          logger.warn('[ChatGames] không thể gửi câu hỏi:', error.message);
+          await import('../../services/chatGameService.js').then(({ cancelChatGameRound }) => cancelChatGameRound({ roundId: created.round.id, config: levelConfig }));
+        }
+      }
+    }
+  } catch (error) {
+    logger.warn('[ChatGames] scheduler tick:', error.message);
+  } finally {
+    running = false;
+  }
+}
+
+export function startChatGamesScheduler(client, intervalMs = 15_000) {
+  stopChatGamesScheduler();
+  timer = setInterval(() => tick(client), intervalMs);
+  timer.unref?.();
+  initialTimer = setTimeout(() => { initialTimer = null; tick(client); }, 10_000);
+  initialTimer.unref?.();
+  logger.info(`✅ ChatGames scheduler started (every ${intervalMs}ms)`);
+}
+
+export function stopChatGamesScheduler() {
+  if (timer) { clearInterval(timer); timer = null; }
+  if (initialTimer) { clearTimeout(initialTimer); initialTimer = null; }
+}

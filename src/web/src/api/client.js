@@ -1,55 +1,67 @@
+// Axios client gia hạn access token qua refresh cookie HttpOnly.
 import axios from 'axios';
 
 const client = axios.create({
   baseURL: '/',
   timeout: 15000,
   withCredentials: true,
-  headers: { 'X-Requested-With': 'XMLHttpRequest' },
 });
 
 let authRef = null;
 let refreshPromise = null;
+let authBinding = 0;
 
 export function bindAuth(store) {
+  if (authRef !== store) authBinding++;
   authRef = store;
 }
 
-client.interceptors.request.use((config) => {
-  if (authRef?.token && !config.skipAccessToken) {
-    config.headers.Authorization = `Bearer ${authRef.token}`;
+client.interceptors.request.use((cfg) => {
+  if (cfg._authBinding !== undefined && (cfg._authBinding !== authBinding || cfg._authRevision !== authRef?.sessionRevision || cfg._authActor !== authRef?.user?.discordId)) {
+    throw new Error('Phiên đăng nhập đã thay đổi');
   }
-  return config;
+  cfg._authBinding = authBinding;
+  cfg._authRevision = authRef?.sessionRevision;
+  cfg._authActor = authRef?.user?.discordId;
+  if (authRef?.token) {
+    cfg.headers.Authorization = `Bearer ${authRef.token}`;
+  }
+  return cfg;
 });
 
 client.interceptors.response.use(
-  (response) => response,
-  async (error) => {
-    const original = error.config || {};
-    const code = error.response?.data?.code;
+  (res) => res,
+  async (err) => {
+    const original = err.config;
     if (
-      error.response?.status === 401
-      && code === 'TOKEN_EXPIRED'
-      && !original._retry
-      && !original.skipAuthRefresh
-      && authRef
+      err.response?.status === 401 &&
+      err.response?.data?.code === 'TOKEN_EXPIRED' &&
+      original && !original._retry &&
+      !/^\/api\/auth\/(?:refresh|logout|local|discord)(?:[/?#]|$)/.test(original.url || '') &&
+      authRef?.token && original._authBinding === authBinding &&
+      original._authRevision === authRef.sessionRevision && original._authActor === authRef.user?.discordId
     ) {
       original._retry = true;
+      const store = authRef;
+      const revision = store.sessionRevision;
       try {
-        refreshPromise ||= authRef.refresh();
-        await refreshPromise;
-        refreshPromise = null;
-        original.headers = original.headers || {};
-        original.headers.Authorization = `Bearer ${authRef.token}`;
+        if (original.headers.Authorization !== `Bearer ${store.token}`) return client(original);
+        if (!refreshPromise || refreshPromise.store !== store || refreshPromise.revision !== revision) {
+          const pending = { store, revision, promise: null };
+          pending.promise = store.refresh().catch(async (error) => {
+            if (authRef === store && store.sessionRevision === revision) await store.logout();
+            throw error;
+          }).finally(() => { if (refreshPromise === pending) refreshPromise = null; });
+          refreshPromise = pending;
+        }
+        await refreshPromise.promise;
+        if (authRef !== store || store.sessionRevision !== revision) return Promise.reject(err);
+        original.headers.Authorization = `Bearer ${store.token}`;
         return client(original);
-      } catch (refreshError) {
-        refreshPromise = null;
-        authRef.clearSession();
-        if (window.location.pathname !== '/login') window.location.assign('/login');
-        return Promise.reject(refreshError);
-      }
+      } catch { /* The shared refresh already clears only its own failed session. */ }
     }
-    return Promise.reject(error);
-  },
+    return Promise.reject(err);
+  }
 );
 
 export default client;

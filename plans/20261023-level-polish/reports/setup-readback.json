@@ -1,0 +1,25 @@
+{
+  "before": {
+    "database": "C:\\Users\\hp\\IdeaProjects\\Discord\\discord-bot-production\\backups\\chat-level-setup\\2026-10-23T15-34-41-159Z\\before.sqlite",
+    "integrity": "ok",
+    "counts": {
+      "GuildConfig": 0,
+      "ChatLevelProfile": 0,
+      "ChatLevelMessage": 0,
+      "ChatLevelRewardGrant": 0
+    },
+    "configHash": null
+  },
+  "after": {
+    "database": "C:\\Users\\hp\\IdeaProjects\\Discord\\discord-bot-production\\prisma\\data.db",
+    "integrity": "ok",
+    "counts": {
+      "GuildConfig": 1,
+      "ChatLevelProfile": 0,
+      "ChatLevelMessage": 0,
+      "ChatLevelRewardGrant": 0
+    },
+    "configHash": "5fdbb4dd7a6b7963a0a94db1d643b5efca1ec7f99b703bd3bd55e44618a2b951"
+  },
+  "backupSha256": "66aca63fcabd88cf1b59d8701b1b67517c7948a5ce3d6a1dc92b0b8ae501b81d"
+}

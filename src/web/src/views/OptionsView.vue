@@ -1,6 +1,6 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue';
-import { OptionsAPI, ConfigAPI, ClustersAPI } from '../api/endpoints';
+import { OptionsAPI, ConfigAPI } from '../api/endpoints';
 import { useAuth } from '../stores/auth';
 import { useToast } from '../stores/toast';
 import StButton from '../components/StButton.vue';
@@ -11,7 +11,6 @@ import DiscordEmbedPreview from '../components/DiscordEmbedPreview.vue';
 import FormFieldBuilder from '../components/FormFieldBuilder.vue';
 
 const options = ref([]);
-const clusters = ref([]);
 const globalCfg = ref(null);
 const editing = ref(null);
 const editTab = ref('basic');
@@ -29,10 +28,9 @@ const EDIT_TABS = [
 ];
 
 async function load() {
-  const [opts, cfg, clusterRows] = await Promise.all([OptionsAPI.list(), ConfigAPI.get(), ClustersAPI.list({ active: true })]);
+  const [opts, cfg] = await Promise.all([OptionsAPI.list(), ConfigAPI.get()]);
   options.value = opts;
   globalCfg.value = cfg;
-  clusters.value = clusterRows;
 }
 onMounted(load);
 
@@ -47,7 +45,7 @@ function openCreate() {
     inheritFormFromId: null,
     autoCloseHours: null, autoEscalateMinutes: null, slaResponseMinutes: null,
     allowedStaffRoles: '', maxOpenPerUser: 0, pingStaff: '',
-    pingRoles: '', pingUsers: '', clusterKeys: '*',
+    pingRoles: '', pingUsers: '',
   };
   editTab.value = 'basic';
 }
@@ -76,8 +74,7 @@ function openEdit(o) {
     pingRoles: rolesVal,
     pingUsers: usersVal,
     formFields: Array.isArray(fields) ? fields : [],
-    inheritFormFromId: o.inheritFormFromId || null,
-    clusterKeys: o.clusterKeys || '*'
+    inheritFormFromId: o.inheritFormFromId || null
   };
   editTab.value = 'basic';
 }
@@ -123,23 +120,6 @@ async function remove(o) {
   if (!confirm(`Xóa option "${o.name}"?`)) return;
   try { await OptionsAPI.remove(o.id); toast.success('Đã xóa'); await load(); }
   catch { toast.error('Lỗi'); }
-}
-
-function optionClusterKeys() {
-  const value = String(editing.value?.clusterKeys || '*');
-  return value.split(',').map((item) => item.trim()).filter(Boolean);
-}
-
-function toggleOptionCluster(key) {
-  const current = new Set(optionClusterKeys());
-  if (key === '*') {
-    editing.value.clusterKeys = '*';
-    return;
-  }
-  current.delete('*');
-  if (current.has(key)) current.delete(key);
-  else current.add(key);
-  editing.value.clusterKeys = current.size ? [...current].join(',') : '*';
 }
 
 const previewEmbed = computed(() => {
@@ -274,16 +254,6 @@ function previewFields() {
             <div class="form-row"><label>Màu chủ đạo</label><input v-model="editing.color" type="color" :disabled="!auth.isAdmin" /></div>
           </div>
           <div class="form-row"><label>Mô tả</label><input v-model="editing.description" :disabled="!auth.isAdmin" /></div>
-          <div class="form-row">
-            <label>Áp dụng cho cụm</label>
-            <div class="flex gap-2" style="flex-wrap: wrap;">
-              <button type="button" class="btn btn-sm" :class="optionClusterKeys().includes('*') ? 'btn-primary' : 'btn-ghost'" :disabled="!auth.isAdmin" @click="toggleOptionCluster('*')">🌐 Tất cả</button>
-              <button v-for="cluster in clusters" :key="cluster.key" type="button" class="btn btn-sm" :class="optionClusterKeys().includes(cluster.key) ? 'btn-primary' : 'btn-ghost'" :disabled="!auth.isAdmin" @click="toggleOptionCluster(cluster.key)">
-                {{ cluster.emoji }} {{ cluster.name }}
-              </button>
-            </div>
-            <div class="muted text-xs" style="margin-top: 6px;">AI chỉ đề xuất loại ticket này trong các cụm đã chọn.</div>
-          </div>
           <div class="form-row"><label>Discord Category ID (tùy chọn)</label><input v-model="editing.discordCategoryId" :disabled="!auth.isAdmin" /></div>
           <Switch v-model="editing.isActive" :disabled="!auth.isAdmin">Active</Switch>
         </template>
@@ -363,8 +333,8 @@ function previewFields() {
             <div class="muted text-xs">Vượt thời gian này mà chưa có staff reply → breach + alert.</div>
           </div>
           <div class="form-row">
-            <label>👥 Max tickets mở cùng lúc / user (0 = giới hạn chung 2)</label>
-            <input v-model.number="editing.maxOpenPerUser" type="number" min="0" max="2" :disabled="!auth.isAdmin" />
+            <label>👥 Max tickets mở cùng lúc / user (0 = không giới hạn)</label>
+            <input v-model.number="editing.maxOpenPerUser" type="number" min="0" :disabled="!auth.isAdmin" />
           </div>
         </template>
 

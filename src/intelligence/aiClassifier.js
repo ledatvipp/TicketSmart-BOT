@@ -1,9 +1,9 @@
 import { INTENTS, INTENT_MAP, UNKNOWN_INTENT } from './intentCatalog.js';
 import { clamp, compactText, normalizeText } from './text.js';
-import { extractResponseText } from './openaiResponse.js';
-import { getCached, resilientJsonRequestWithModelFallback, setCached } from './aiRuntime.js';
+import { getCached, setCached } from './aiRuntime.js';
 import { clusterPromptContext } from '../clusters/clusterCatalog.js';
-import { resolveAiProviderRuntime } from './aiProvider.js';
+import { aiCacheIdentity, resolveAiProviderRuntime } from './aiProvider.js';
+import { requestAiCompletion } from './ai-completion.js';
 
 
 function buildSchema(maxIntents = 2) {
@@ -49,7 +49,7 @@ export function isAiConfigured(config = {}) {
 }
 
 export async function classifyWithAi(message, {
-  timeoutMs = 8000,
+  timeoutMs = 30000,
   retries = 2,
   context = {},
   maxIntents = 2,
@@ -57,23 +57,21 @@ export async function classifyWithAi(message, {
   config = {},
 } = {}) {
   const runtime = await resolveAiProviderRuntime(config, { purpose: 'classifier' });
-  if (!runtime) throw new Error('OpenRouter chưa được cấu hình');
+  if (!runtime) throw new Error('AI provider chưa được cấu hình');
   const model = runtime.model;
   const history = contextText(context);
   const clusterContext = clusterPromptContext(context.cluster || null);
-  const cacheKey = `${model}:${normalizeText(message)}:${normalizeText(history).slice(-1200)}:${context.cluster?.key || 'global'}:${maxIntents}`;
-  const cached = getCached('openrouter-classifier', cacheKey);
+  const cacheKey = `${aiCacheIdentity(runtime)}:${normalizeText(message)}:${normalizeText(history).slice(-1200)}:${context.cluster?.key || 'global'}:${maxIntents}`;
+  const cached = getCached('ai-classifier', cacheKey);
   if (cached) return { ...cached, source: 'ai_cache' };
 
   const intentList = INTENTS.map((intent) => (
     `- ${intent.key}: ${intent.label}; action=${intent.action}; mô tả=${intent.response}`
   )).join('\n');
 
-  const { payload, requestId, attempts, latencyMs, fallbackUsed, modelUsed } = await resilientJsonRequestWithModelFallback(runtime.responsesUrl, {
-    method: 'POST',
-    headers: runtime.headers,
-    body: JSON.stringify({
-      model,
+  const { data: parsed, requestId, attempts, latencyMs, fallbackUsed, modelUsed } = await requestAiCompletion({
+      config, purpose: 'classifier', timeoutMs, retries,
+
       instructions: [
         'Bạn là bộ phân loại intent cho bot hỗ trợ Minecraft Discord bằng tiếng Việt.',
         `Có thể chọn tối đa ${Math.max(1, Math.min(3, maxIntents))} intent nếu người dùng hỏi nhiều vấn đề thật sự khác nhau trong cùng một tin nhắn.`,
@@ -86,7 +84,7 @@ export async function classifyWithAi(message, {
         'Nếu không liên quan hỗ trợ server, chọn UNKNOWN_SUPPORT với confidence thấp.',
         intentList,
       ].join('\n'),
-      input: [{
+      messages: [{
         role: 'user',
         content: [{
           type: 'input_text',
@@ -96,26 +94,10 @@ export async function classifyWithAi(message, {
           ].filter(Boolean).join('\n\n'),
         }],
       }],
-      text: {
-        format: {
-          type: 'json_schema',
-          name: 'discord_support_multi_intent',
-          strict: true,
-          schema: buildSchema(maxIntents),
-        },
-      },
-      max_output_tokens: 550,
-      ...(runtime.reasoning ? { reasoning: runtime.reasoning } : {}),
-    }),
-  }, {
-    fallbackModel: runtime.fallbackModel,
-    service: 'openrouter-classifier', timeoutMs, retries,
-    circuitFailures: 4, circuitSeconds: 45,
-  });
+      schema: buildSchema(maxIntents),
+      maxTokens: 550,
+    });
 
-  const outputText = extractResponseText(payload);
-  if (!outputText) throw new Error(`OpenRouter không trả về output_text (status=${payload.status || 'unknown'})`);
-  const parsed = JSON.parse(outputText);
   const seen = new Set();
   const intents = (Array.isArray(parsed.intents) ? parsed.intents : [])
     .map((item) => {
@@ -140,12 +122,12 @@ export async function classifyWithAi(message, {
     intents: intents.length ? intents : [primary],
     needsClarification: Boolean(parsed.needsClarification),
     clarificationQuestion: compactText(parsed.clarificationQuestion, 180),
-    requestId: requestId || payload.id || null,
+    requestId: requestId || null,
     aiAttempts: attempts,
     aiLatencyMs: latencyMs,
     aiModel: modelUsed || model,
     aiFallbackUsed: Boolean(fallbackUsed),
   };
-  setCached('openrouter-classifier', cacheKey, result, Math.max(30, cacheSeconds) * 1000, 800);
+  setCached('ai-classifier', cacheKey, result, Math.max(30, cacheSeconds) * 1000, 800);
   return result;
 }

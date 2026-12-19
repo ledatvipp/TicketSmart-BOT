@@ -1,5 +1,18 @@
 import crypto from 'crypto';
 import { normalizeText, tokenize } from '../intelligence/text.js';
+import { currentReviewerAccess, requiresPublicConfirmation } from './review-access.js';
+import { redactLearningText } from './resolvedTicketLearning.js';
+import {
+  validateCandidateKnowledge,
+  isCasualOrBanterQuestion,
+  isCasualOrBanterAnswer,
+  canonicalizeVietnameseQuestion,
+  polishVietnameseAnswer,
+  generateVietnameseQuestionAliases,
+  extractTechnicalKeywords,
+} from './smartLearnQualityGate.js';
+
+export { validateCandidateKnowledge };
 
 const ADMIN_REQUIRED_INTENTS = new Set([
   'ITEM_LOSS', 'ITEM_LOSS_DUE_TO_LAG', 'TOPUP_NOT_RECEIVED', 'PAYMENT_ERROR',
@@ -27,6 +40,32 @@ function hash(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
 }
 
+const REVIEW_SNAPSHOT_FIELDS = ['guildId', 'clusterKey', 'question', 'normalizedQuestion', 'proposedAnswer', 'proposedTitle', 'proposedKeywords', 'candidateType', 'targetArticleId', 'sourceType', 'sourceTicketId', 'sourceChannelId', 'sourceExamples', 'riskLevel', 'learningScore', 'sourceDiversity', 'conflictScore'];
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
+  return value;
+}
+export function candidateReviewFingerprint(candidate) {
+  return hash(JSON.stringify(canonical(Object.fromEntries(REVIEW_SNAPSHOT_FIELDS.map(key => [key, key === 'sourceExamples' ? safeJson(candidate[key], []) : candidate[key] ?? null])))));
+}
+function snapshotWhere(candidate, { timestamp = true } = {}) {
+  return { id: candidate.id, status: candidate.status, ...(timestamp && candidate.updatedAt ? { updatedAt: candidate.updatedAt } : {}), ...Object.fromEntries(REVIEW_SNAPSHOT_FIELDS.filter(key => candidate[key] !== undefined).map(key => [key, candidate[key]])) };
+}
+function changedCandidateError() {
+  const error = new Error('Candidate đã thay đổi; hãy tải lại nội dung và duyệt lại');
+  error.code = 'CANDIDATE_CHANGED';
+  return error;
+}
+function nextCandidateTimestamp(candidate) {
+  return new Date(Math.max(Date.now(), new Date(candidate.updatedAt || 0).getTime() + 1));
+}
+async function updateCandidateSnapshot(db, candidate, data, include) {
+  const result = await db.knowledgeCandidate.updateMany({ where: snapshotWhere(candidate), data: { ...data, updatedAt: nextCandidateTimestamp(candidate) } });
+  if (result.count !== 1) throw changedCandidateError();
+  return db.knowledgeCandidate.findUnique({ where: { id: candidate.id }, ...(include ? { include } : {}) });
+}
+
 export function tokenSimilarity(a, b) {
   const leftText = normalizeText(a);
   const rightText = normalizeText(b);
@@ -45,6 +84,59 @@ export function tokenSimilarity(a, b) {
   const jaccard = union ? common / union : 0;
   const coverage = common / Math.min(left.size, right.size);
   return Math.min(1, jaccard * 0.55 + coverage * 0.45);
+}
+
+function extractQuestionIntentCore(canonical = '') {
+  return String(canonical || '')
+    .replace(/^(?:làm\s+thế\s+nào\s+để|làm\s+sao\s+để|làm\s+sao|cách\s+để|cách|hướng\s+dẫn\s+cách|hướng\s+dẫn)\s+/iu, '')
+    .replace(/\s+(?:ở\s+trong\s+game|trong\s+game|trong\s+server|ở\s+server|trên\s+server|của\s+server)\b/giu, '')
+    .replace(/\s+(?:như\s+thế\s+nào|kiểu\s+gì|làm\s+sao|ra\s+sao|sao\s+vậy|sao\s+v)\?*$/iu, '')
+    .replace(/\?+$/, '')
+    .trim();
+}
+
+/**
+ * Đo độ tương đồng ngữ nghĩa để gom nhóm câu hỏi trùng nghĩa cho SmartLearn:
+ * Kết hợp câu hỏi gốc, câu chuẩn hóa cốt lõi, kiểm tra mâu thuẫn phủ định và tách biệt lệnh /slash.
+ */
+export function computeQuestionMergeSimilarity(questionA = '', questionB = '') {
+  const qA = clean(questionA, 1500);
+  const qB = clean(questionB, 1500);
+  if (!qA || !qB) return 0;
+
+  const rawSim = tokenSimilarity(qA, qB);
+  const canonA = canonicalizeVietnameseQuestion(qA);
+  const canonB = canonicalizeVietnameseQuestion(qB);
+  const coreA = extractQuestionIntentCore(canonA);
+  const coreB = extractQuestionIntentCore(canonB);
+
+  const canonSim = canonA && canonB ? tokenSimilarity(canonA, canonB) : 0;
+  const coreSim = coreA.length >= 4 && coreB.length >= 4 ? tokenSimilarity(coreA, coreB) : 0;
+  let score = Math.max(rawSim, canonSim, coreSim);
+
+  if (hasNegationMismatch(qA, qB)) {
+    return Math.min(0.55, score);
+  }
+
+  const techA = extractTechnicalKeywords(qA, '');
+  const techB = extractTechnicalKeywords(qB, '');
+  const cmdsA = techA.filter((kw) => kw.startsWith('/'));
+  const cmdsB = techB.filter((kw) => kw.startsWith('/'));
+
+  if (cmdsA.length > 0 && cmdsB.length > 0) {
+    const sharedCmd = cmdsA.some((cmd) => cmdsB.includes(cmd));
+    if (!sharedCmd) {
+      return Math.min(0.55, score * 0.55);
+    }
+  }
+
+  const techSetB = new Set(techB);
+  const hasSharedTech = techA.some((kw) => techSetB.has(kw));
+  if (hasSharedTech && score >= 0.58) {
+    score = Math.min(1, score + 0.12);
+  }
+
+  return Math.round(score * 10000) / 10000;
 }
 
 
@@ -96,25 +188,27 @@ export function learningScoreFor({
 
 function negatedConcepts(text = '') {
   const tokens = tokenize(normalizeText(text, { fuzzy: false }), { fuzzy: false });
-  const negators = new Set(['khong', 'chua', 'chang', 'cam']);
-  const bridges = new Set(['duoc', 'bi', 'se', 'can', 'nen', 'phai', 'co', 'the', 'con', 'tiep', 'tuc']);
+  const negators = new Set(['khong', 'chua', 'chang', 'cam', 'nghiem']);
+  const bridges = new Set(['duoc', 'bi', 'se', 'can', 'nen', 'phai', 'co', 'the', 'con', 'tiep', 'tuc', 'cho', 'phep']);
   const concepts = new Set();
 
   for (let index = 0; index < tokens.length; index += 1) {
     if (!negators.has(tokens[index])) continue;
-    for (let offset = 1; offset <= 4 && index + offset < tokens.length; offset += 1) {
+    for (let offset = 1; offset <= 6 && index + offset < tokens.length; offset += 1) {
       const token = tokens[index + offset];
-      if (negators.has(token)) break;
+      if (negators.has(token)) continue;
       if (bridges.has(token)) continue;
-      if (token.length >= 3) concepts.add(token);
-      // The nearest meaningful word carries most of the negation semantics.
-      break;
+      if (token.length >= 3) {
+        concepts.add(token);
+        // The nearest meaningful word carries most of the negation semantics.
+        break;
+      }
     }
   }
   return concepts;
 }
 
-function hasNegationMismatch(left = '', right = '') {
+export function hasNegationMismatch(left = '', right = '') {
   const leftNegated = negatedConcepts(left);
   const rightNegated = negatedConcepts(right);
   if (!leftNegated.size && !rightNegated.size) return false;
@@ -171,13 +265,17 @@ function appendExample(raw, example) {
   const next = Array.isArray(rows) ? rows : [];
   const key = `${example.question}:${example.sourceMessageId || ''}`;
   if (!next.some((item) => `${item.question}:${item.sourceMessageId || ''}` === key)) next.push(example);
-  return JSON.stringify(next.slice(-30));
+  return JSON.stringify(next);
+}
+function appendExamples(raw, examples) {
+  return examples.reduce((value, example) => appendExample(value, example), raw || '[]');
 }
 
 export function candidatePublic(candidate) {
   if (!candidate) return candidate;
   return {
     ...candidate,
+    reviewFingerprint: candidateReviewFingerprint(candidate),
     sourceExamples: safeJson(candidate.sourceExamples, []),
     deliveryRefs: safeJson(candidate.deliveryRefs, []),
     reviews: Array.isArray(candidate.reviews) ? candidate.reviews : undefined,
@@ -197,10 +295,11 @@ function keywordsFrom(candidate, existing = '') {
   const explicit = clean(candidate.proposedKeywords, 800)
     .split(',').map((item) => item.trim()).filter(Boolean);
   const current = clean(existing, 1200).split(',').map((item) => item.trim()).filter(Boolean);
-  const tokens = tokenize(candidate.normalizedQuestion, { fuzzy: false })
+  const tech = extractTechnicalKeywords(candidate.question, candidate.proposedAnswer);
+  const tokens = tokenize(requiresPublicConfirmation(candidate) ? candidate.proposedTitle : candidate.normalizedQuestion, { fuzzy: false })
     .filter((item) => item.length >= 3)
     .slice(0, 20);
-  return [...new Set([...current, ...explicit, ...tokens])].join(',').slice(0, 1200);
+  return [...new Set([...current, ...explicit, ...tech, ...tokens])].join(',').slice(0, 1200);
 }
 
 function articleScopeMatches(article, clusterKey) {
@@ -224,12 +323,13 @@ async function findBestArticleMatch(prisma, normalizedQuestion, clusterKey, expl
     const article = await prisma.knowledgeArticle.findUnique({
       where: { id: explicitId }, include: { aliases: true },
     }).catch(() => null);
-    return article ? { article, score: 1, source: 'explicit' } : null;
+    return article?.visibility === 'PUBLIC' && articleScopeMatches(article, clusterKey) ? { article, score: 1, source: 'explicit' } : null;
   }
   const now = new Date();
   const articles = await prisma.knowledgeArticle.findMany({
     where: {
       enabled: true,
+      visibility: 'PUBLIC',
       status: { in: ['PUBLISHED', 'REVIEW_REQUIRED'] },
       OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
     },
@@ -242,7 +342,12 @@ async function findBestArticleMatch(prisma, normalizedQuestion, clusterKey, expl
     let score = tokenSimilarity(normalizedQuestion, articleSearchText(article));
     let source = 'article';
     for (const alias of article.aliases || []) {
-      const aliasScore = tokenSimilarity(normalizedQuestion, alias.normalized || alias.phrase) * Math.max(0.5, Math.min(1.25, Number(alias.weight) || 1));
+      const aliasText = alias.phrase || alias.normalized;
+      const aliasBase = Math.max(
+        tokenSimilarity(normalizedQuestion, alias.normalized || alias.phrase),
+        computeQuestionMergeSimilarity(normalizedQuestion, aliasText),
+      );
+      const aliasScore = aliasBase * Math.max(0.5, Math.min(1.25, Number(alias.weight) || 1));
       if (aliasScore > score) {
         score = aliasScore;
         source = 'alias';
@@ -295,9 +400,23 @@ function pendingStatusFor(candidate) {
 }
 
 export async function createOrMergeCandidate(prisma, payload) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { return await createOrMergeCandidateSnapshot(prisma, payload); }
+    catch (error) { if (error.code !== 'CANDIDATE_CHANGED' || attempt === 2) throw error; }
+  }
+}
+async function createOrMergeCandidateSnapshot(prisma, payload) {
+  payload = { ...payload, question: redactLearningText(payload.question, 1500), proposedAnswer: redactLearningText(payload.proposedAnswer, 30000), observedAnswer: redactLearningText(payload.observedAnswer, 30000), proposedTitle: redactLearningText(payload.proposedTitle, 180), proposedKeywords: redactLearningText(payload.proposedKeywords, 1200), sourceUserName: null };
   const guildId = clean(payload.guildId, 30);
   const question = clean(payload.question, 1500);
   if (!guildId || question.length < 3) return { skipped: true, reason: 'invalid_question' };
+  if (isCasualOrBanterQuestion(question)) return { skipped: true, reason: 'banter_question' };
+  if (payload.proposedAnswer && isCasualOrBanterAnswer(payload.proposedAnswer)) {
+    if (String(payload.sourceType || '').toUpperCase().includes('CONVERSATION')) {
+      return { skipped: true, reason: 'banter_answer' };
+    }
+    payload.proposedAnswer = null;
+  }
 
   const config = await prisma.guildConfig.findUnique({ where: { guildId } }).catch(() => null);
   if (config?.smartLearnEnabled === false) return { skipped: true, reason: 'disabled' };
@@ -308,6 +427,7 @@ export async function createOrMergeCandidate(prisma, payload) {
   const questionHash = hash(normalizedQuestion);
   const dedupeKey = `${guildId}:${clusterKey || 'global'}:${questionHash}`;
   const sourceExample = {
+    ...(Array.isArray(payload.sourceExamples) ? payload.sourceExamples[0] : {}),
     question,
     sourceType: clean(payload.sourceType || 'SMART_MESSAGE', 40),
     sourceTicketId: clean(payload.sourceTicketId, 40) || null,
@@ -316,22 +436,24 @@ export async function createOrMergeCandidate(prisma, payload) {
     proposedAnswer: clean(payload.proposedAnswer, 3000) || null,
     observedAnswer: clean(payload.observedAnswer, 3000) || null,
     negativeSignal: Boolean(payload.negativeSignal || String(payload.sourceType || '').toUpperCase().includes('NEGATIVE')),
-    sourceChannelId: clean(payload.sourceChannelId, 30) || null,
-    sourceMessageId: clean(payload.sourceMessageId, 30) || null,
-    sourceUserId: clean(payload.sourceUserId, 30) || null,
-    sourceUserName: clean(payload.sourceUserName, 80) || null,
+    sourceChannelId: clean(payload.sourceChannelId || payload.sourceExamples?.[0]?.sourceChannelId, 30) || null,
+    sourceMessageId: clean(payload.sourceMessageId || payload.sourceExamples?.[0]?.sourceMessageId, 30) || null,
+    sourceUserId: clean(payload.sourceUserId || payload.sourceExamples?.[0]?.sourceUserId, 30) || null,
+    sourceUserName: null,
     createdAt: new Date().toISOString(),
   };
+  const sourceExamplesInput = [sourceExample, ...(Array.isArray(payload.sourceExamples) ? payload.sourceExamples.slice(1) : [])].map(row => ({ ...row, question: redactLearningText(row.question || question, 1500), proposedAnswer: redactLearningText(row.proposedAnswer, 3000), observedAnswer: redactLearningText(row.observedAnswer, 3000), sourceUserName: null }));
 
   const include = { reviews: true, approvedArticle: true, targetArticle: true };
   const exact = await prisma.knowledgeCandidate.findUnique({ where: { dedupeKey }, include: { approvedArticle: true } });
   if (exact?.status === 'APPROVED' && exact.approvedArticle) {
     return { skipped: true, reason: 'already_learned', article: exact.approvedArticle };
   }
+  if (exact?.status === 'PUBLISHING') return { skipped: true, reason: 'review_in_progress', candidate: candidatePublic(exact) };
   if (exact) {
     const nextOccurrence = (exact.occurrenceCount || 1) + 1;
     const reopen = exact.status === 'REJECTED' && shouldReopenRejected(exact, nextOccurrence);
-    const sourceExamples = appendExample(exact.sourceExamples, sourceExample);
+    const sourceExamples = appendExamples(exact.sourceExamples, sourceExamplesInput);
     const nextAnswer = exact.proposedAnswer || clean(payload.proposedAnswer, 30000) || null;
     const signals = candidateSignals({
       examples: safeJson(sourceExamples, []),
@@ -372,9 +494,9 @@ export async function createOrMergeCandidate(prisma, payload) {
       ? await prisma.$transaction(async (tx) => {
         // Phiếu cũ thuộc vòng review trước, phải xóa để không tự động đạt policy khi mở lại.
         await tx.knowledgeReview.deleteMany({ where: { candidateId: exact.id } });
-        return tx.knowledgeCandidate.update({ where: { id: exact.id }, data: updateData, include });
+        return updateCandidateSnapshot(tx, exact, updateData, include);
       })
-      : await prisma.knowledgeCandidate.update({ where: { id: exact.id }, data: updateData, include });
+      : await updateCandidateSnapshot(prisma, exact, updateData, include);
     if (exact.status === 'REJECTED' && !reopen) {
       return { skipped: true, reason: 'recently_rejected', candidate: candidatePublic(candidate) };
     }
@@ -402,12 +524,15 @@ export async function createOrMergeCandidate(prisma, payload) {
   let nearestScore = 0;
   for (const row of candidates) {
     if (payload.intentKey && row.intentKey && payload.intentKey !== row.intentKey) continue;
-    const score = tokenSimilarity(normalizedQuestion, row.normalizedQuestion);
+    const score = Math.max(
+      tokenSimilarity(normalizedQuestion, row.normalizedQuestion),
+      computeQuestionMergeSimilarity(question, row.question || row.normalizedQuestion),
+    );
     if (score > nearestScore) { nearest = row; nearestScore = score; }
   }
   if (nearest && nearestScore >= threshold) {
     const nextOccurrence = (nearest.occurrenceCount || 1) + 1;
-    const sourceExamples = appendExample(nearest.sourceExamples, sourceExample);
+    const sourceExamples = appendExamples(nearest.sourceExamples, sourceExamplesInput);
     const nextAnswer = nearest.proposedAnswer || clean(payload.proposedAnswer, 30000) || null;
     const signals = candidateSignals({
       examples: safeJson(sourceExamples, []), occurrenceCount: nextOccurrence,
@@ -417,9 +542,7 @@ export async function createOrMergeCandidate(prisma, payload) {
     const conflictThreshold = Math.min(0.98, Math.max(0.4, Number(config?.smartLearnConflictThreshold) || 0.70));
     const conflicted = signals.conflictScore >= conflictThreshold;
     const effectiveRisk = conflicted ? 'ADMIN_REQUIRED' : nearest.riskLevel;
-    const candidate = await prisma.knowledgeCandidate.update({
-      where: { id: nearest.id },
-      data: {
+    const candidate = await updateCandidateSnapshot(prisma, nearest, {
         occurrenceCount: { increment: 1 },
         sourceExamples, proposedAnswer: nextAnswer, lastSeenAt: new Date(),
         sourceDiversity: signals.sourceDiversity, negativeSignalCount: signals.negativeSignalCount,
@@ -427,9 +550,7 @@ export async function createOrMergeCandidate(prisma, payload) {
         conflictScore: Math.max(Number(nearest.conflictScore || 0), signals.conflictScore), riskLevel: effectiveRisk,
         priorityScore: priorityScoreFor({ ...nearest, occurrenceCount: nextOccurrence, riskLevel: effectiveRisk, learningScore: signals.learningScore, conflictScore: signals.conflictScore }),
         ...(conflicted ? { status: 'CONFLICTED', resolutionNote: 'Nguồn mới có nội dung mâu thuẫn với candidate gần nhất; cần Admin kiểm tra' } : {}),
-      },
-      include,
-    });
+      }, include);
     return { candidate: candidatePublic(candidate), created: false, merged: true, similarity: nearestScore };
   }
 
@@ -471,7 +592,7 @@ export async function createOrMergeCandidate(prisma, payload) {
         sourceMessageId: clean(payload.sourceMessageId, 30) || null,
         sourceUserId: clean(payload.sourceUserId, 30) || null,
         sourceUserName: clean(payload.sourceUserName, 80) || null,
-        sourceExamples: JSON.stringify([sourceExample]),
+        sourceExamples: JSON.stringify(sourceExamplesInput),
         riskLevel: effectiveRisk,
         status: conflicted ? 'CONFLICTED' : effectiveRisk === 'ADMIN_REQUIRED' ? 'NEEDS_ADMIN' : 'PENDING',
         candidateType,
@@ -495,23 +616,20 @@ export async function createOrMergeCandidate(prisma, payload) {
     if (error?.code !== 'P2002') throw error;
     const raced = await prisma.knowledgeCandidate.findUnique({ where: { dedupeKey } });
     if (!raced) throw error;
-    const racedExamples = appendExample(raced.sourceExamples, sourceExample);
+    if (['PUBLISHING', 'APPROVED', 'REJECTED'].includes(raced.status)) throw changedCandidateError();
+    const racedExamples = appendExamples(raced.sourceExamples, sourceExamplesInput);
     const racedOccurrence = (raced.occurrenceCount || 1) + 1;
     const racedSignals = candidateSignals({
       examples: safeJson(racedExamples, []), occurrenceCount: racedOccurrence, sourceType: payload.sourceType || raced.sourceType,
       proposedAnswer: raced.proposedAnswer || clean(payload.proposedAnswer, 30000) || '', existingAnswer: raced.proposedAnswer || '', matchScore: raced.matchScore || 0,
     });
-    const candidate = await prisma.knowledgeCandidate.update({
-      where: { id: raced.id },
-      data: {
+    const candidate = await updateCandidateSnapshot(prisma, raced, {
         occurrenceCount: { increment: 1 }, sourceExamples: racedExamples, lastSeenAt: new Date(),
         sourceDiversity: racedSignals.sourceDiversity, negativeSignalCount: racedSignals.negativeSignalCount,
         evidenceScore: racedSignals.evidenceScore, learningScore: racedSignals.learningScore,
         conflictScore: Math.max(Number(raced.conflictScore || 0), racedSignals.conflictScore),
         priorityScore: priorityScoreFor({ ...raced, occurrenceCount: racedOccurrence, learningScore: racedSignals.learningScore, conflictScore: racedSignals.conflictScore }),
-      },
-      include,
-    });
+      }, include);
     return { candidate: candidatePublic(candidate), created: false, merged: true, exact: true, raced: true };
   }
 }
@@ -528,7 +646,14 @@ async function uniqueSlug(prisma, candidate) {
 
 function candidateAliases(candidate) {
   const aliasMap = new Map();
-  for (const phrase of [candidate.question, ...safeJson(candidate.sourceExamples, []).map((item) => item.question)]) {
+  const basePhrases = requiresPublicConfirmation(candidate)
+    ? [candidate.proposedTitle]
+    : [candidate.question, ...safeJson(candidate.sourceExamples, []).map((item) => item.question)];
+  const autoParaphrases = generateVietnameseQuestionAliases(
+    requiresPublicConfirmation(candidate) ? candidate.proposedTitle : candidate.question,
+    candidate.proposedAnswer,
+  );
+  for (const phrase of [...basePhrases, ...autoParaphrases]) {
     const cleaned = clean(phrase, 1500);
     const normalized = normalizeText(cleaned).slice(0, 1500);
     if (cleaned && normalized && !aliasMap.has(normalized)) aliasMap.set(normalized, cleaned);
@@ -553,6 +678,7 @@ async function publishCandidate(prisma, candidate, reviewer, { reviewIntervalDay
     ? await prisma.knowledgeArticle.findUnique({ where: { id: candidate.targetArticleId } })
     : null;
   const type = candidate.candidateType || 'NEW_ARTICLE';
+  if (target && (target.visibility !== 'PUBLIC' || !articleScopeMatches(target, candidate.clusterKey))) throw new Error('Bài mục tiêu không còn công khai hoặc không thuộc đúng cụm');
 
   if (['ADD_ALIAS', 'VERIFY_EXISTING'].includes(type) && target) {
     return prisma.$transaction(async (tx) => {
@@ -636,7 +762,7 @@ async function publishCandidate(prisma, candidate, reviewer, { reviewIntervalDay
         summary: answer.slice(0, 600),
         content: answer,
         category: clean(candidate.intentKey || 'smartlearn', 100).toLowerCase(),
-        clusterKeys: candidate.clusterKey || '*',
+        clusterKeys: candidate.clusterKey && candidate.clusterKey !== '*' ? `${candidate.clusterKey},*` : '*',
         keywords: keywordsFrom(candidate),
         actions: '[]',
         enabled: true,
@@ -663,7 +789,7 @@ async function publishCandidate(prisma, candidate, reviewer, { reviewIntervalDay
   });
 }
 
-export async function reviewCandidate(prisma, candidateId, payload) {
+export async function reviewCandidate(prisma, candidateId, payload, { access = currentReviewerAccess } = {}) {
   const action = String(payload.action || '').toUpperCase();
   if (!['APPROVE', 'REJECT', 'ALTERNATIVE', 'LINK_EXISTING'].includes(action)) throw new Error('Review action không hợp lệ');
   const reviewerId = clean(payload.reviewerId, 30);
@@ -673,11 +799,21 @@ export async function reviewCandidate(prisma, candidateId, payload) {
   const include = { reviews: true, approvedArticle: true, targetArticle: true };
   let candidate = await prisma.knowledgeCandidate.findUnique({ where: { id: candidateId }, include });
   if (!candidate) throw new Error('Candidate không tồn tại');
+  if (payload.expectedFingerprint !== undefined && payload.expectedFingerprint !== candidateReviewFingerprint(candidate)) throw changedCandidateError();
+  const reviewerAccess = await access(prisma, candidate, reviewerId);
+  if (!reviewerAccess.allowed) throw new Error(reviewerAccess.reason || 'Không đủ quyền đọc nguồn và duyệt kiến thức');
   if (['APPROVED', 'REJECTED'].includes(candidate.status)) return { candidate: candidatePublic(candidate), final: true, unchanged: true };
+  if (candidate.status === 'PUBLISHING') {
+    const staleBefore = new Date(Date.now() - 5 * 60_000);
+    if (!candidate.updatedAt || new Date(candidate.updatedAt) > staleBefore) throw new Error('Candidate đang được duyệt; hãy thử lại sau');
+    const recovered = await prisma.knowledgeCandidate.updateMany({ where: { id: candidate.id, status: 'PUBLISHING', updatedAt: { lte: staleBefore } }, data: { status: 'PENDING' } });
+    if (!recovered.count) throw new Error('Candidate đang được duyệt; hãy thử lại sau');
+    candidate = await prisma.knowledgeCandidate.findUnique({ where: { id: candidate.id }, include });
+  }
 
-  const isAdmin = Boolean(payload.isAdmin);
+  const isAdmin = reviewerAccess.isAdmin === true;
   const reviewerKind = isAdmin ? 'ADMIN' : 'STAFF';
-  const answer = action === 'ALTERNATIVE' ? clean(payload.answer, 30000) : null;
+  const answer = action === 'ALTERNATIVE' ? redactLearningText(payload.answer, 30000) : null;
   if (action === 'ALTERNATIVE' && answer.length < 3) throw new Error('Câu trả lời thay thế quá ngắn');
   if (action === 'LINK_EXISTING' && !payload.targetArticleId) throw new Error('Thiếu Knowledge Article để gộp');
   if (action === 'APPROVE' && candidate.candidateType === 'NEW_ARTICLE' && !candidate.proposedAnswer) throw new Error('Chưa có câu trả lời để duyệt');
@@ -688,38 +824,54 @@ export async function reviewCandidate(prisma, candidateId, payload) {
   const candidatePatch = {};
   if (action === 'ALTERNATIVE') {
     candidatePatch.proposedAnswer = answer;
-    if (payload.title) candidatePatch.proposedTitle = clean(payload.title, 180);
-    if (payload.keywords !== undefined) candidatePatch.proposedKeywords = clean(payload.keywords, 1200);
+    if (payload.title) candidatePatch.proposedTitle = redactLearningText(payload.title, 180);
+    if (payload.keywords !== undefined) candidatePatch.proposedKeywords = redactLearningText(payload.keywords, 1200);
     if (candidate.targetArticleId) candidatePatch.candidateType = 'REVISE_ARTICLE';
   }
   if (action === 'LINK_EXISTING') {
     const target = await prisma.knowledgeArticle.findUnique({ where: { id: String(payload.targetArticleId) } });
     if (!target) throw new Error('Knowledge Article mục tiêu không tồn tại');
+    if (target.visibility !== 'PUBLIC' || target.status !== 'PUBLISHED' || !target.enabled || !articleScopeMatches(target, candidate.clusterKey)) throw new Error('Bài mục tiêu phải được xuất bản công khai và thuộc đúng cụm');
     candidatePatch.targetArticleId = target.id;
     candidatePatch.candidateType = 'ADD_ALIAS';
     candidatePatch.proposedTitle = target.title;
     candidatePatch.proposedAnswer = target.content;
     candidatePatch.matchScore = Math.max(candidate.matchScore || 0, 0.95);
   }
-  if (Object.keys(candidatePatch).length) {
-    candidate = await prisma.knowledgeCandidate.update({ where: { id: candidate.id }, data: candidatePatch, include });
-  }
-
-  await prisma.knowledgeReview.upsert({
+  candidate = await prisma.$transaction(async (tx) => {
+    // Bind the vote to one exact answer and source set. The compare-and-set
+    // rejects a concurrent edit or publication before any votes are replaced.
+    const updated = await updateCandidateSnapshot(tx, candidate, candidatePatch, include);
+    const candidateFingerprint = candidateReviewFingerprint(updated);
+    if (candidateFingerprint !== candidateReviewFingerprint(candidate)) await tx.knowledgeReview.deleteMany({ where: { candidateId: candidate.id } });
+    await tx.knowledgeReview.upsert({
     where: { candidateId_reviewerId: { candidateId: candidate.id, reviewerId } },
     create: {
       candidateId: candidate.id, reviewerId, reviewerName, reviewerKind, action,
+      candidateFingerprint,
+      publicationConfirmed: payload.publicationConfirmed === true,
       answer: action === 'ALTERNATIVE' ? answer : null,
       reason: clean(payload.reason, 1000) || null,
     },
     update: {
       reviewerName, reviewerKind, action,
+      candidateFingerprint,
+      publicationConfirmed: payload.publicationConfirmed === true,
       answer: action === 'ALTERNATIVE' ? answer : null,
       reason: clean(payload.reason, 1000) || null,
     },
+    });
+    return updated;
   });
 
-  const reviews = await prisma.knowledgeReview.findMany({ where: { candidateId: candidate.id } });
+  const storedReviews = await prisma.knowledgeReview.findMany({ where: { candidateId: candidate.id } });
+  const candidateFingerprint = candidateReviewFingerprint(candidate);
+  const reviews = [];
+  for (const row of storedReviews) {
+    if (row.candidateFingerprint !== candidateFingerprint) continue;
+    const permission = await access(prisma, candidate, row.reviewerId).catch(() => ({ allowed: false }));
+    if (permission.allowed) reviews.push({ ...row, reviewerKind: permission.isAdmin ? 'ADMIN' : 'STAFF' });
+  }
   const positive = reviews.filter((row) => POSITIVE_REVIEW_ACTIONS.includes(row.action));
   const rejects = reviews.filter((row) => row.action === 'REJECT');
   const adminPositive = positive.filter((row) => row.reviewerKind === 'ADMIN');
@@ -735,29 +887,31 @@ export async function reviewCandidate(prisma, candidateId, payload) {
   const conflictRequiresAdmin = Number(candidate.conflictScore || 0) >= conflictThreshold;
   const qualityRequiresAdmin = !qualityGatePassed || conflictRequiresAdmin;
 
-  if (adminReject) {
-    const updated = await prisma.knowledgeCandidate.update({
-      where: { id: candidate.id },
-      data: {
+  const fastTrack = payload.fastTrack === true;
+  if (adminReject || (fastTrack && action === 'REJECT')) {
+    const updated = await updateCandidateSnapshot(prisma, candidate, {
         status: 'REJECTED', rejectionCount: rejects.length, approvalCount: positive.length,
-        reviewedAt: new Date(), resolutionNote: clean(payload.reason, 1000) || 'Admin từ chối',
-      },
-      include,
-    });
+        reviewedAt: new Date(), resolutionNote: clean(payload.reason, 1000) || `Từ chối bởi ${reviewerName}`,
+      }, include);
     return { candidate: candidatePublic(updated), final: true, published: false };
   }
 
   const needsAdminApproval = candidate.riskLevel === 'ADMIN_REQUIRED' || qualityRequiresAdmin;
-  const canPublish = needsAdminApproval
-    ? adminPositive.length >= adminRequired
-    : adminPositive.length >= adminRequired || positive.length >= staffRequired;
+  const confirmationPassed = !requiresPublicConfirmation(candidate) || positive.some(row => row.publicationConfirmed === true);
+  const canPublish = confirmationPassed && (
+    (fastTrack && POSITIVE_REVIEW_ACTIONS.includes(action) && (!conflictRequiresAdmin || isAdmin))
+    || (needsAdminApproval
+      ? adminPositive.length >= adminRequired
+      : adminPositive.length >= adminRequired || positive.length >= staffRequired)
+  );
 
   if (canPublish) {
     const previousStatus = candidate.status;
     const claim = await prisma.knowledgeCandidate.updateMany({
-      where: { id: candidate.id, status: { in: OPEN_STATUSES } },
+      where: snapshotWhere(candidate),
       data: {
         status: 'PUBLISHING',
+        updatedAt: nextCandidateTimestamp(candidate),
         approvalCount: positive.length,
         rejectionCount: rejects.length,
       },
@@ -774,6 +928,12 @@ export async function reviewCandidate(prisma, candidateId, payload) {
     }
     candidate = await prisma.knowledgeCandidate.findUnique({ where: { id: candidate.id }, include });
     try {
+      if (candidate.status !== 'PUBLISHING' || candidateReviewFingerprint(candidate) !== candidateFingerprint) throw changedCandidateError();
+      if (requiresPublicConfirmation(candidate) && !positive.some(row => row.publicationConfirmed === true && row.candidateFingerprint === candidateFingerprint)) throw changedCandidateError();
+      for (const row of positive) {
+        const permission = await access(prisma, candidate, row.reviewerId);
+        if (!permission.allowed || (row.reviewerKind === 'ADMIN' && !permission.isAdmin)) throw new Error('Quyền reviewer hoặc quyền đọc nguồn đã thay đổi; candidate tiếp tục chờ duyệt');
+      }
       const published = await publishCandidate(prisma, candidate, { reviewerId, reviewerName }, { reviewIntervalDays: Number(config?.smartLearnReviewIntervalDays) || 90 });
       return {
         candidate: candidatePublic(published.candidate), article: published.article,
@@ -781,7 +941,7 @@ export async function reviewCandidate(prisma, candidateId, payload) {
       };
     } catch (error) {
       await prisma.knowledgeCandidate.updateMany({
-        where: { id: candidate.id, status: 'PUBLISHING' },
+        where: snapshotWhere(candidate),
         data: { status: previousStatus },
       }).catch(() => {});
       throw error;
@@ -791,16 +951,12 @@ export async function reviewCandidate(prisma, candidateId, payload) {
   let status = (candidate.riskLevel === 'ADMIN_REQUIRED' || qualityRequiresAdmin) ? 'NEEDS_ADMIN' : 'PENDING';
   if (conflictRequiresAdmin || (positive.length && rejects.length)) status = 'CONFLICTED';
   else if (rejects.length >= staffRequired) status = 'REJECTED';
-  const updated = await prisma.knowledgeCandidate.update({
-    where: { id: candidate.id },
-    data: {
+  const updated = await updateCandidateSnapshot(prisma, candidate, {
       status,
       approvalCount: positive.length,
       rejectionCount: rejects.length,
       ...(status === 'REJECTED' ? { reviewedAt: new Date(), resolutionNote: 'Đủ phiếu từ chối' } : {}),
-    },
-    include,
-  });
+    }, include);
   return { candidate: candidatePublic(updated), final: ['APPROVED', 'REJECTED'].includes(status), published: false };
 }
 

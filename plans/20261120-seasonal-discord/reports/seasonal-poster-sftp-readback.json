@@ -1,0 +1,17 @@
+{
+  "src/intelligence/promotionPoster.js": {
+    "sha256": "eae59b850e6939ce58c62f3528284da7f2b3f43b5973c608b1c739fb4975c0dd",
+    "bytes": 7584,
+    "backup": "backups/seasonal-20261121/promotionPoster.js"
+  },
+  "tests/promotion-poster.test.js": {
+    "sha256": "fd37d7fc5d723bb1a64c473e306527757f79afa46830306f40aa7ee16b5d2e6b",
+    "bytes": 3664,
+    "backup": "backups/seasonal-20261121/promotion-poster.test.js"
+  },
+  "backups/seasonal-discord/1390328557040828569/2026-12-12.png": {
+    "sha256": "540e914b5a6204bcb8d61ce5006e4ed575d9fc3c0ff93aa06563c23e22740d66",
+    "bytes": 1267072,
+    "backup": "backups/seasonal-20261121/2026-12-12.png"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "skyblock": {
+    "path": "plugins/update/LeDatBooster-2.1.0.jar",
+    "sha256": "b6fed659b27ce107bc5e5b702a91c720c799f6d09c57c444c96a68b999860a33",
+    "existingSHA256": "ab807621f4ab43894f74faecc7e924058d75947841ac8e2b436ceefd3c4d4168"
+  },
+  "survival": {
+    "path": "plugins/update/LeDatBooster-2.1.0.jar",
+    "sha256": "b6fed659b27ce107bc5e5b702a91c720c799f6d09c57c444c96a68b999860a33",
+    "existingSHA256": "499a00aeb9908c5754cc5872593c724376ea4229fa185c315fb3014188250425"
+  },
+  "boxpvp": {
+    "path": "plugins/update/LeDatBooster-2.1.0.jar",
+    "sha256": "b6fed659b27ce107bc5e5b702a91c720c799f6d09c57c444c96a68b999860a33",
+    "existingSHA256": "be6f256033941e2a32708ca6fd0b40affc0f07ace54a9fa1e3a6a69c3fb92537"
+  },
+  "plotgen": {
+    "path": "plugins/update/LeDatBooster-2.1.0.jar",
+    "sha256": "b6fed659b27ce107bc5e5b702a91c720c799f6d09c57c444c96a68b999860a33",
+    "existingSHA256": "ab807621f4ab43894f74faecc7e924058d75947841ac8e2b436ceefd3c4d4168"
+  }
+}

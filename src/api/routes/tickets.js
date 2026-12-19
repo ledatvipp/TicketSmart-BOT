@@ -6,8 +6,10 @@ import {
   updateTicketNote, updateTicketPriority, updateTicketTags, updateTicketWorkflow,
   updateTicketChannel, cancelTicketCreation, watchTicket, unwatchTicket,
   downloadTranscript, getTicketHistory, getTicketMoves, sendTicketToChannel,
+  moveTicket,
 } from '../controllers/ticketController.js';
 import { requireAuth } from '../middleware/auth.js';
+import { previewSummary, approveSummary } from '../controllers/ticket-ai-controller.js';
 import { requireBotSecret } from '../middleware/botAuth.js';
 import { botOrAuth } from '../middleware/botOrAuth.js';
 import { requirePermission, requirePermissionOrBot, requireTicketAccess } from '../security/policy.js';
@@ -34,8 +36,11 @@ router.delete('/:id/creation', requireBotSecret, cancelTicketCreation);
 router.get('/:id', botOrAuth, requirePermissionOrBot('ticket.view'), getTicketById);
 router.get('/:id/moves', requireAuth, requirePermission('ticket.view'), getTicketMoves);
 router.get('/:id/transcript.md', requireAuth, requirePermission('ticket.export'), downloadTranscript);
+router.post('/:id/ai-summary/preview', requireAuth, requirePermission('ticket.view'), requirePermission('ticket.viewInternal'), previewSummary);
+router.post('/:id/ai-summary/approve', requireAuth, requirePermission('ticket.workflow'), requirePermission('ticket.viewInternal'), approveSummary);
 router.patch('/:id/claim', botOrAuth, requirePermissionOrBot('ticket.claim'), claimTicket);
 router.patch('/:id/assign', botOrAuth, requirePermissionOrBot('ticket.assign'), assignTicket);
+router.patch('/:id/move', botOrAuth, requirePermissionOrBot('ticket.move'), requireTicketAccess, moveTicket);
 router.patch('/:id/close', botOrAuth, requirePermissionOrBot('ticket.close'), closeTicket);
 router.post('/:id/reply', requireAuth, requirePermission('ticket.reply'), requireTicketAccess, replyTicket);
 router.post('/:id/send-to-channel', botOrAuth, requirePermissionOrBot('ticket.sendToChannel'), requireTicketAccess, sendTicketToChannel);

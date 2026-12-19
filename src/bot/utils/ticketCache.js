@@ -4,13 +4,25 @@ import { getTicketByChannel } from './api.js';
 
 const TTL = 30_000; // 30 giây
 const NEGATIVE_TTL = 10 * 60 * 1000; // 10 phút (kênh không phải ticket sẽ không check lại liên tục)
+const MAX_CACHE_ENTRIES = 1000;
 const cache = new Map(); // channelId -> { data, expiresAt }
+
+function pruneCacheIfNeeded(now = Date.now()) {
+  if (cache.size < MAX_CACHE_ENTRIES) return;
+  for (const [k, v] of cache.entries()) {
+    if (!v || v.expiresAt <= now) cache.delete(k);
+  }
+  while (cache.size >= MAX_CACHE_ENTRIES) {
+    cache.delete(cache.keys().next().value);
+  }
+}
 
 export async function lookupTicket(channelId) {
   const now = Date.now();
   const cached = cache.get(channelId);
   if (cached && cached.expiresAt > now) return cached.data;
 
+  pruneCacheIfNeeded(now);
   const ticket = await getTicketByChannel(channelId);
   if (!ticket) {
     cache.set(channelId, { data: null, expiresAt: now + NEGATIVE_TTL });

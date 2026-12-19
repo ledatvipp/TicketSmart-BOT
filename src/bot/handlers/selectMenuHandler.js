@@ -9,12 +9,24 @@ import { showDestinationTicketFormModal, showFormModal } from './formModalHandle
 import { getOptionFormFields, isComplexForm } from '../utils/formFields.js';
 import { startFormWizard } from './formWizardHandler.js';
 import { clusterColor, mergeClusters } from '../../clusters/clusterCatalog.js';
+import { normalizeText } from '../../intelligence/text.js';
 import logger from '../utils/logger.js';
 
 function scopedClusters(option, clusters) {
   const scope = String(option?.clusterKeys || '*').split(',').map((item) => item.trim()).filter(Boolean);
   if (!scope.length || scope.includes('*')) return clusters;
   return clusters.filter((cluster) => scope.includes(cluster.key));
+}
+
+/** Resolve a legacy global option whose name identifies exactly one destination. */
+export function namedClusterForGlobalOption(option, clusters) {
+  const scope = String(option?.clusterKeys || '*').split(',').map((item) => item.trim()).filter(Boolean);
+  if (!scope.includes('*')) return null;
+  const optionName = normalizeText(option?.name || '').replace(/[^a-z0-9]/g, '');
+  if (!optionName) return null;
+  const matches = clusters.filter((cluster) => [cluster.key, cluster.name]
+    .some((value) => normalizeText(value || '').replace(/[^a-z0-9]/g, '') === optionName));
+  return matches.length === 1 ? matches[0] : null;
 }
 
 export function optionsForCluster(options, clusterKey) {
@@ -76,8 +88,9 @@ export async function handleTicketTypeSelect(interaction) {
     } catch {}
 
     const clusters = scopedClusters(optionData, mergeClusters(clusterRows));
-    if (clusters.length === 1) {
-      await continueTicketFlow(interaction, optionData, options, clusters[0].key);
+    const namedCluster = namedClusterForGlobalOption(optionData, clusters);
+    if (clusters.length === 1 || namedCluster) {
+      await continueTicketFlow(interaction, optionData, options, (namedCluster || clusters[0]).key);
       return;
     }
 
