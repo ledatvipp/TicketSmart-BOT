@@ -343,7 +343,7 @@ export function buildRecordChangelogModal({ defaultCategory = 'FEATURE', default
 
   const notesInput = new TextInputBuilder()
     .setCustomId('changelog_notes')
-    .setLabel('Nội dung chi tiết (hỗ trợ `code`, **đậm**, ||ẩn||)')
+    .setLabel('Nội dung (hỗ trợ `code`, **đậm**, ||ẩn||)')
     .setPlaceholder('- Thêm lệnh `/code` mới\n- **Cân bằng** sát thương Boss\n- Mẹo ẩn: ||giữ bí mật||')
     .setStyle(TextInputStyle.Paragraph)
     .setRequired(true)
