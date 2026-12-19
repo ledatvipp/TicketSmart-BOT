@@ -243,9 +243,9 @@ export function extractClusterLabels(draft) {
 function cleanClusterDraftBody(draft) {
   let text = String(draft?.content || draft?.rawNotes || '').trim();
   if (!text) return '';
-  // Bỏ dòng tiêu đề đầu tiên do recordBotChangelog tự thêm ("### 🌐 Cụm: Skyblock — ...") để tránh lặp lại cụm
+  // Bỏ dòng tiêu đề cụm đầu tiên do recordBotChangelog tự thêm để tránh lặp lại tên cụm
   const lines = text.split('\n');
-  if (lines.length > 1 && /^###\s*🌐\s*Cụm\s*:/i.test(lines[0])) {
+  if (lines.length > 1 && (/^###\s*🌐\s*Cụm\s*:/i.test(lines[0]) || /^##\s*🌐\s+/.test(lines[0]))) {
     text = lines.slice(1).join('\n').trim();
   }
   return text;
@@ -319,7 +319,7 @@ export function composeClusterBroadcastDraft(drafts = [], { currentVersion = '',
         return body ? `${subheading}\n${body}` : subheading;
       })
       .join('\n\n');
-    sections.push(`### 🌐 Cụm: ${clusterName}\n${itemsText}`);
+    sections.push(`## 🌐 ${clusterName}\n${itemsText}`);
   }
 
   const categories = [...new Set(chosen.map((d) => String(d.category || 'FEATURE').toUpperCase()))];

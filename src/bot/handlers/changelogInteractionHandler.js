@@ -306,11 +306,11 @@ export function buildRecordChangelogModal({ defaultCategory = 'FEATURE', default
 
   const clusterInput = new TextInputBuilder()
     .setCustomId('changelog_cluster')
-    .setLabel('Tên Cụm bạn phụ trách')
-    .setPlaceholder('Tự do nhập tên cụm (VD: Skyblock, Survival, OneBlock, Lobby...)')
+    .setLabel('Tên Cụm bạn phụ trách (nhiều cụm: , hoặc &)')
+    .setPlaceholder('VD: Skyblock, SkyFree hoặc Skyblock & Survival...')
     .setStyle(TextInputStyle.Short)
     .setRequired(true)
-    .setMaxLength(50);
+    .setMaxLength(100);
   if (defaultCluster && String(defaultCluster).trim()) {
     clusterInput.setValue(sanitizeDiscordText(defaultCluster, 50));
   }
@@ -343,8 +343,8 @@ export function buildRecordChangelogModal({ defaultCategory = 'FEATURE', default
 
   const notesInput = new TextInputBuilder()
     .setCustomId('changelog_notes')
-    .setLabel('Nội dung chi tiết / Các thay đổi trong cụm')
-    .setPlaceholder('- Thêm nhiệm vụ mới tại đảo chính\n- Tối ưu TPS khu vực farm\n- Sửa lỗi giao dịch...')
+    .setLabel('Nội dung chi tiết (hỗ trợ `code`, **đậm**, ||ẩn||)')
+    .setPlaceholder('- Thêm lệnh `/code` mới\n- **Cân bằng** sát thương Boss\n- Mẹo ẩn: ||giữ bí mật||')
     .setStyle(TextInputStyle.Paragraph)
     .setRequired(true)
     .setMinLength(3)
@@ -431,7 +431,7 @@ function buildStudioEditModal(session) {
   const contentInput = new TextInputBuilder()
     .setCustomId('studio_content')
     .setLabel('Nội dung chi tiết (Markdown)')
-    .setPlaceholder('### 🌐 Cụm: Skyblock\n• Thêm boss mới...')
+    .setPlaceholder('## 🌐 Skyblock\n**✨ Tính Năng Mới**\n• Thêm `/code`, **Boss mới**, ||mẹo ẩn||')
     .setStyle(TextInputStyle.Paragraph)
     .setRequired(true)
     .setMinLength(3)

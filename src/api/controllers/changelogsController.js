@@ -537,9 +537,28 @@ export async function cleanupSyntheticTestChangelogs() {
  * - Nếu đã có bản nháp (DRAFT) cùng version và cùng Cụm -> patch nối thêm rawNotes & content vào bản nháp đó
  * - Nếu chưa có hoặc khác Cụm -> tạo bản nháp mới tách biệt cho từng Cụm
  */
+function parseClusterInputList(rawCluster = '') {
+  const parts = String(rawCluster || '')
+    .split(/[,&|;]+/)
+    .map((s) => s.replace(/^(?:cụm|cluster)\s*:\s*/i, '').trim())
+    .filter(Boolean);
+  const seen = new Set();
+  const out = [];
+  for (const part of parts) {
+    const key = part.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(part.slice(0, 40));
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
 export const recordBotChangelog = async (req, res, next) => {
   try {
-    const cluster = cleanString(req.body?.cluster || '', { field: 'cluster', max: 50 });
+    const rawCluster = cleanString(req.body?.cluster || '', { field: 'cluster', max: 120 });
+    const clusterList = parseClusterInputList(rawCluster);
+    const cluster = clusterList.join(' & ');
     const version = cleanString(req.body?.version, { field: 'version', min: 1, max: 50, allowEmpty: false });
     const title = cleanString(req.body?.title, { field: 'title', min: 1, max: 255, allowEmpty: false });
     const category = cleanString(req.body?.category || 'FEATURE', { field: 'category', max: 50 }) || 'FEATURE';
@@ -548,7 +567,8 @@ export const recordBotChangelog = async (req, res, next) => {
     const authorName = cleanString(req.body?.authorName || req.user?.username || 'Admin', { max: 100 });
 
     const clusterPrefix = cluster ? `[Cụm: ${cluster}] ` : '';
-    const clusterTag = cluster ? `Cụm: ${cluster}` : '';
+    const clusterTags = clusterList.map((name) => `Cụm: ${name}`);
+    const targetClusterKey = clusterList.map((name) => name.toLowerCase()).sort().join('|');
 
     const sameVersionDrafts = await prisma.changelog.findMany({
       where: { version, status: 'DRAFT' },
@@ -557,10 +577,16 @@ export const recordBotChangelog = async (req, res, next) => {
 
     const existingDraft = sameVersionDrafts.find((draft) => {
       const tags = parseChangelogTagsArray(draft.tags);
-      if (clusterTag) {
-        return tags.some((t) => t.toLowerCase() === clusterTag.toLowerCase());
+      const draftClusters = tags
+        .filter((t) => /^(?:cụm|cluster)\s*:/i.test(t))
+        .map((t) => t.replace(/^(?:cụm|cluster)\s*:\s*/i, '').trim().toLowerCase())
+        .filter(Boolean)
+        .sort()
+        .join('|');
+      if (targetClusterKey) {
+        return draftClusters === targetClusterKey;
       }
-      return tags.length === 0;
+      return !draftClusters;
     }) || null;
 
     let item;
@@ -575,8 +601,10 @@ export const recordBotChangelog = async (req, res, next) => {
       } catch {
         existingTags = [];
       }
-      if (clusterTag && !existingTags.includes(clusterTag)) {
-        existingTags.push(clusterTag);
+      for (const ct of clusterTags) {
+        if (!existingTags.some((t) => String(t).toLowerCase() === ct.toLowerCase())) {
+          existingTags.push(ct);
+        }
       }
 
       const mergedNotes = [
@@ -588,7 +616,7 @@ export const recordBotChangelog = async (req, res, next) => {
         .trim();
       const mergedContent = [
         existingDraft.content,
-        `\n### 📌 ${clusterPrefix}${title} (${authorName})\n${rawNotes}`,
+        `\n**📌 ${title}** (${authorName})\n${rawNotes}`,
       ]
         .filter(Boolean)
         .join('\n')
@@ -608,7 +636,7 @@ export const recordBotChangelog = async (req, res, next) => {
       emit('changelog:updated', item);
     } else {
       const formattedInitialContent = cluster
-        ? `### 🌐 Cụm: ${cluster} — ${title}\n${rawNotes}`
+        ? `## 🌐 ${cluster}\n**📌 ${title}**\n${rawNotes}`
         : rawNotes;
       const formattedInitialNotes = cluster
         ? `[Cụm: ${cluster} | ${authorName} - ${title}]:\n${rawNotes}`
@@ -619,7 +647,7 @@ export const recordBotChangelog = async (req, res, next) => {
           version,
           title: cluster && !title.includes(cluster) ? `[${cluster}] ${title}`.slice(0, 250) : title,
           category,
-          tags: JSON.stringify(clusterTag ? [clusterTag] : []),
+          tags: JSON.stringify(clusterTags),
           rawNotes: formattedInitialNotes,
           content: formattedInitialContent,
           status: 'DRAFT',

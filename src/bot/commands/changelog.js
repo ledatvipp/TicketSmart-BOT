@@ -468,7 +468,7 @@ async function handleNhanhSubcommand(interaction, clientApi) {
 
   const rawCluster = sanitizeDiscordText(
     interaction.options.getString('cum', true),
-    60,
+    100,
     { trim: true }
   );
   const rawContent = interaction.options.getString('noi_dung', true);

@@ -36,8 +36,8 @@ export function formatChangelogFallback(rawNotes, category = 'GENERAL', version 
   return { content, summary, aiRefined: true };
 }
 
-function extractDraftClusterLabel(item) {
-  if (!item) return '';
+function extractDraftClusterLabels(item) {
+  if (!item) return [];
   let tags = [];
   if (Array.isArray(item.tags)) {
     tags = item.tags;
@@ -50,79 +50,191 @@ function extractDraftClusterLabel(item) {
     }
   }
 
+  const out = [];
+  const seen = new Set();
   for (const tag of tags) {
     const str = String(tag || '').trim();
     const match = /^(?:cụm|cluster)\s*:\s*(.+)$/i.exec(str);
-    if (match?.[1]?.trim()) return match[1].trim();
+    if (!match?.[1]?.trim()) continue;
+    for (const part of match[1].split(/[,&|;]+/)) {
+      const clean = part.trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
   }
+  if (out.length) return out;
 
   const titleMatch = String(item.title || '').match(/^\[([^\]]+)\]/);
-  return titleMatch?.[1]?.trim() || '';
+  if (titleMatch?.[1]?.trim()) {
+    return titleMatch[1]
+      .split(/[,&|;]+/)
+      .map((s) => s.replace(/^(?:cụm|cluster)\s*:\s*/i, '').trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function extractDraftClusterLabel(item) {
+  return extractDraftClusterLabels(item).join(' & ');
+}
+
+const CATEGORY_HEADING_RE =
+  /^###?\s*(?:[✨⚡🐛🛡️⚖️🎉📋🔧🚀]\uFE0F?\s*)?(?:Tính\s*Năng\s*Mới|Cải\s*Tiến(?:\s*&\s*Tối\s*Ưu)?|Sửa\s*Lỗi(?:\s*&\s*Khắc\s*Phục)?|Bảo\s*Mật(?:\s*&\s*An\s*Toàn)?|Cân\s*Bằng(?:\s*Gameplay)?|Sự\s*Kiện(?:\s*&\s*Hoạt\s*Động)?|Cập\s*Nhật\s*Chung).*$/iu;
+
+/**
+ * Chuẩn hóa thứ bậc Markdown cho Broadcast Changelog trên Discord:
+ * - Tên Cụm / Server luôn là H2 (`## 🌐 Tên Cụm`) -> chữ TO, nổi bật nhất
+ * - Nhãn danh mục (Tính Năng Mới / Cải Tiến / Sửa Lỗi...) là **Bold** -> nhỏ hơn tên Cụm
+ * - Giữ nguyên 100% inline Discord Markdown (`code`, **bold**, ||spoiler||, *italic*, ~~strike~~, __underline__)
+ */
+export function normalizeBroadcastClusterHierarchy(rawText) {
+  if (!rawText || typeof rawText !== 'string') return '';
+  const lines = normalizeDiscordEmbedMarkdown(rawText).split(/\r?\n/);
+  let inCodeBlock = false;
+  const result = [];
+
+  for (const rawLine of lines) {
+    if (/^\s*```/.test(rawLine)) {
+      inCodeBlock = !inCodeBlock;
+      result.push(rawLine);
+      continue;
+    }
+    if (inCodeBlock) {
+      result.push(rawLine);
+      continue;
+    }
+
+    const trimmed = rawLine.trim();
+
+    // 1) Dòng chỉ là tên cụm: **[SkyFree]**, [SkyFree], ### 🌐 Cụm: SkyFree, ### [SkyFree], ## 🌐 Cụm: SkyFree
+    const bracketOnly = /^(?:\*\*|__)?\[([^\]\n]{1,60})\](?:\*\*|__)?$/.exec(trimmed);
+    const headingCluster = /^#{1,3}\s*(?:🌐\s*)?(?:Cụm\s*:\s*)?\[?([^\[\]\n]{1,60})\]?$/i.exec(trimmed);
+    if (bracketOnly && !/^https?:/i.test(bracketOnly[1])) {
+      const label = bracketOnly[1].replace(/^(?:cụm|cluster)\s*:\s*/i, '').replace(/,/g, ' & ').replace(/\s{2,}/g, ' ').trim();
+      if (label && !/^(?:phiên bản|tổng hợp|mới|hot|lưu ý)$/i.test(label)) {
+        if (result.length > 0 && result[result.length - 1] !== '') result.push('');
+        result.push(`## 🌐 ${label}`);
+        continue;
+      }
+    } else if (headingCluster && /^#{1,3}\s*(?:🌐|Cụm\s*:|\[)/i.test(trimmed)) {
+      const label = headingCluster[1].replace(/^(?:cụm|cluster)\s*:\s*/i, '').replace(/\s*[—–-]\s*.*$/, '').replace(/\*\*/g, '').trim();
+      if (label) {
+        if (result.length > 0 && result[result.length - 1] !== '') result.push('');
+        result.push(`## 🌐 ${label}`);
+        continue;
+      }
+    }
+
+    // 2) Heading danh mục -> hạ xuống **Bold** để NHỎ HƠN tên Cụm (##)
+    if (CATEGORY_HEADING_RE.test(trimmed)) {
+      const inner = trimmed.replace(/^#{1,3}\s*/, '').replace(/^\*\*(.+)\*\*$/, '$1').trim();
+      if (result.length > 0 && result[result.length - 1] !== '' && !result[result.length - 1].startsWith('## 🌐 ')) {
+        result.push('');
+      }
+      result.push(`**${inner}**`);
+      continue;
+    }
+
+    // 3) Heading tiêu đề hạng mục con dạng `### 📌 ...` -> hạ xuống **Bold**
+    if (/^###\s*📌\s+/.test(trimmed)) {
+      const inner = trimmed.replace(/^###\s*/, '').replace(/\*\*/g, '').trim();
+      result.push(`**${inner}**`);
+      continue;
+    }
+
+    // 4) Đưa dòng trống thừa về chuẩn gọn
+    if (trimmed === '') {
+      if (result.length > 0 && result[result.length - 1] !== '') result.push('');
+      continue;
+    }
+
+    // 5) Chuẩn hóa gạch đầu dòng (giữ nguyên toàn bộ format inline `code`, **bold**, ||spoiler||)
+    if (/^[-*]\s+/.test(trimmed) && !/^\*\*/.test(trimmed)) {
+      result.push(`• ${trimmed.replace(/^[-*]\s+/, '')}`);
+      continue;
+    }
+
+    result.push(rawLine.trimEnd());
+  }
+
+  return result.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export function synthesizeBroadcastFallback({ items = [], rawNotes = '', version = '', title = '' } = {}) {
   const effectiveVersion = (version || items[0]?.version || `v${new Date().toISOString().slice(2, 10).replace(/-/g, '.')}`).trim();
   const effectiveTitle = (title || items[0]?.title || 'Tổng Hợp Bản Cập Nhật Hệ Thống').trim();
 
-  const grouped = {
-    FEATURE: [],
-    IMPROVEMENT: [],
-    BUGFIX: [],
-    GENERAL: [],
-  };
+  // Gom theo TỪNG CỤM TRƯỚC -> bên trong mỗi cụm gom theo Danh mục (FEATURE/IMPROVEMENT/BUGFIX/...)
+  const byCluster = new Map();
+  let totalPoints = 0;
 
   for (const item of items) {
-    const cat = grouped[item?.category] ? item.category : 'GENERAL';
-    const cluster = extractDraftClusterLabel(item);
-    const clusterBadge = cluster
-      ? `**[Cụm ${cluster}${item?.version ? ` · ${item.version}` : ''}]** `
-      : '';
+    const cat = CATEGORY_HEADERS[item?.category] ? item.category : 'GENERAL';
+    const clusterName = extractDraftClusterLabel(item) || 'Toàn Hệ Thống';
+    if (!byCluster.has(clusterName)) {
+      byCluster.set(clusterName, new Map());
+    }
+    const catMap = byCluster.get(clusterName);
+    if (!catMap.has(cat)) catMap.set(cat, []);
+
     const sourceText = stripThinkingTags(item?.rawNotes || item?.content || item?.title || '');
     const bullets = sourceText
-      .split('\n')
-      .map((l) => l.trim().replace(/^#+\s+.*$/, '').trim())
-      .filter(Boolean)
-      .map((l) => l.replace(/^[-*•]\s*/, '').trim())
-      .filter((l) => Boolean(l) && !/^\[Cụm:\s*.+\]:$/i.test(l));
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => Boolean(l) && !/^#{1,3}\s*(?:🌐\s*)?Cụm\s*:/i.test(l) && !/^##\s*🌐\s+/.test(l) && !/^\[Cụm:\s*.+\]:$/i.test(l) && !/^\*\*📌.+\*\*$/.test(l))
+      .map((l) => l.replace(/^[-*•]\s+/, '').trim())
+      .filter(Boolean);
 
     if (bullets.length) {
-      for (const b of bullets.slice(0, 8)) {
-        if (clusterBadge) {
-          const cleanLine = b.replace(new RegExp(`^\\*?\\*?\\[?(?:Cụm\\s+)?${cluster.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]?\\*?\\*?[:\\s-]*`, 'i'), '').trim() || b;
-          grouped[cat].push(`${clusterBadge}${cleanLine}`);
-        } else {
-          grouped[cat].push(item.title && !b.toLowerCase().includes(item.title.toLowerCase()) ? `**${item.title}**: ${b}` : b);
-        }
+      for (const b of bullets.slice(0, 12)) {
+        catMap.get(cat).push(b);
+        totalPoints += 1;
       }
     } else if (item?.title) {
-      grouped[cat].push(`${clusterBadge}**${item.title}** (${item.version || effectiveVersion})`);
+      catMap.get(cat).push(item.title.replace(/^\[[^\]]+\]\s*/, '').trim());
+      totalPoints += 1;
     }
   }
 
   if (rawNotes && String(rawNotes).trim()) {
     const extraBullets = stripThinkingTags(rawNotes)
-      .split('\n')
-      .map((l) => l.trim().replace(/^[-*•]\s*/, '').trim())
+      .split(/\r?\n/)
+      .map((l) => l.trim().replace(/^[-*•]\s+/, '').trim())
       .filter(Boolean);
-    for (const b of extraBullets) {
-      grouped.GENERAL.push(b);
+    if (extraBullets.length) {
+      if (!byCluster.has('Toàn Hệ Thống')) byCluster.set('Toàn Hệ Thống', new Map());
+      const catMap = byCluster.get('Toàn Hệ Thống');
+      if (!catMap.has('GENERAL')) catMap.set('GENERAL', []);
+      for (const b of extraBullets) {
+        catMap.get('GENERAL').push(b);
+        totalPoints += 1;
+      }
     }
   }
 
   const sections = [];
-  for (const [cat, entries] of Object.entries(grouped)) {
-    const unique = [...new Set(entries)];
-    if (!unique.length) continue;
-    sections.push(`### ${CATEGORY_HEADERS[cat]}\n${unique.map((line) => `• ${line}`).join('\n')}`);
+  for (const [clusterName, catMap] of byCluster.entries()) {
+    const catBlocks = [];
+    for (const [cat, entries] of catMap.entries()) {
+      const unique = [...new Set(entries)];
+      if (!unique.length) continue;
+      catBlocks.push(`**${CATEGORY_HEADERS[cat]}**\n${unique.map((line) => `• ${line}`).join('\n')}`);
+    }
+    if (catBlocks.length) {
+      sections.push(`## 🌐 ${clusterName}\n${catBlocks.join('\n\n')}`);
+    }
   }
 
   if (!sections.length) {
-    sections.push(`### ${CATEGORY_HEADERS.GENERAL}\n• Nâng cấp hiệu năng và độ ổn định toàn hệ thống.`);
+    sections.push(`## 🌐 Toàn Hệ Thống\n**${CATEGORY_HEADERS.GENERAL}**\n• Nâng cấp hiệu năng và độ ổn định toàn hệ thống.`);
+    totalPoints = 1;
   }
 
-  const totalPoints = Object.values(grouped).reduce((acc, arr) => acc + arr.length, 0) || 1;
   const summary = `Bản phát hành ${effectiveVersion} — ${effectiveTitle} gồm ${totalPoints} hạng mục nâng cấp, sửa lỗi và tối ưu trải nghiệm cộng đồng.`;
-  const content = sections.join('\n\n');
+  const content = normalizeBroadcastClusterHierarchy(sections.join('\n\n'));
 
   return {
     version: effectiveVersion,
@@ -157,7 +269,7 @@ export async function refineChangelogWithAi({ rawNotes = '', content = '', categ
       timeoutMs: 22_000,
       schema: REFINE_SCHEMA,
       instructions:
-        'Bạn là biên tập viên Release Notes chuyên nghiệp cho máy chủ Discord & Minecraft Việt Nam. Hãy gom gọn, làm đẹp ghi chú cập nhật thành Markdown rõ ràng (CHỈ dùng tối đa ### cho phân mục và • hoặc - cho các dòng chi tiết, tuyệt đối KHÔNG dùng #### hay ##### vì Discord không hỗ trợ heading cấp 4+), văn phong hiện đại, súc tích bằng tiếng Việt. Trả về đúng JSON theo schema.',
+        'Bạn là biên tập viên Release Notes chuyên nghiệp cho máy chủ Discord & Minecraft Việt Nam. Hãy gom gọn, làm đẹp ghi chú cập nhật thành Markdown rõ ràng, văn phong hiện đại, súc tích bằng tiếng Việt. BẮT BUỘC GIỮ NGUYÊN mọi định dạng Discord Markdown do Admin nhập (ví dụ `code`, **in đậm**, ||spoiler||, *in nghiêng*, ~~gạch ngang~~, __gạch chân__). Dùng tối đa ## cho tên cụm (vd: `## 🌐 Skyblock`), **Bold** cho tên danh mục (vd: `**✨ Tính Năng Mới**`) và • cho từng dòng chi tiết; tuyệt đối KHÔNG dùng #### hay #####. Trả về đúng JSON theo schema.',
       userContent: JSON.stringify({
         version,
         title: title || 'Bản cập nhật mới',
@@ -197,7 +309,7 @@ export async function synthesizeBroadcastChangelog({ items = [], rawNotes = '', 
       timeoutMs: 22_000,
       schema: REFINE_SCHEMA,
       instructions:
-        'Bạn là chuyên gia biên tập bản tin Broadcast Changelog cho máy chủ Discord & Minecraft. Hãy tổng hợp các bản nháp changelog và ghi chú từ các Admin thành 1 thông báo phát hành ấn tượng, chuyên nghiệp bằng tiếng Việt. Yêu cầu: trường title phải thật gọn súc tích (dưới 68 ký tự) và KHÔNG gắn mã phiên bản vào cuối title; trường summary tóm gọn điểm nhấn trong 1–2 câu ngắn (dưới 145 ký tự) để hiển thị đẹp trên ảnh Banner; trường content chia rõ theo từng Cụm hoặc **[Tên Cụm]** kết hợp tiêu đề Markdown tối đa cấp 3 (### ✨ Tính Năng Mới, ### ⚡ Cải Tiến & Tối Ưu, ### 🐛 Sửa Lỗi & Khắc Phục — tuyệt đối KHÔNG dùng #### hay #####) và dấu đầu dòng • ngắn gọn. Trả về đúng JSON theo schema.',
+        'Bạn là chuyên gia biên tập bản tin Broadcast Changelog cho máy chủ Discord & Minecraft. Hãy tổng hợp các bản nháp và ghi chú thành 1 thông báo phát hành ấn tượng, rõ ràng, dễ đọc bằng tiếng Việt. Quy tắc bắt buộc:\n1) trường title gọn súc tích (dưới 68 ký tự), KHÔNG gắn mã phiên bản vào cuối title.\n2) trường summary tóm gọn điểm nhấn trong 1–2 câu ngắn (dưới 145 ký tự) để hiển thị đẹp trên Banner.\n3) trường content PHẢI gom theo TỪNG CỤM TRƯỚC, sau đó mới chia theo danh mục. TÊN CỤM dùng heading cấp 2 TO NHẤT: `## 🌐 Tên Cụm` (nếu 1 hạng mục áp dụng 2 cụm thì ghi `## 🌐 Skyblock & SkyFree`). DANH MỤC bên trong dùng chữ đậm nhỏ hơn: `**✨ Tính Năng Mới**`, `**⚡ Cải Tiến & Tối Ưu**`, `**🐛 Sửa Lỗi & Khắc Phục**` (tuyệt đối KHÔNG dùng ### cho danh mục và KHÔNG dùng **[Tên Cụm]** bé hơn danh mục!). Từng ý dùng dấu đầu dòng `• `.\n4) BẮT BUỘC GIỮ NGUYÊN mọi định dạng Discord Markdown do Admin nhập như `code`, **in đậm**, ||spoiler||, *in nghiêng*, ~~gạch ngang~~, __gạch chân__.\n5) Cách 1 dòng trống giữa các cụm cho thoáng. Trả về đúng JSON theo schema.',
       userContent: JSON.stringify({
         version: fallback.version,
         title: fallback.title,
@@ -218,7 +330,7 @@ export async function synthesizeBroadcastChangelog({ items = [], rawNotes = '', 
         version: fallback.version,
         title: stripThinkingTags(response.data.title) || fallback.title,
         summary: stripThinkingTags(response.data.summary) || fallback.summary,
-        content: normalizeDiscordEmbedMarkdown(stripThinkingTags(response.data.content)),
+        content: normalizeBroadcastClusterHierarchy(stripThinkingTags(response.data.content)),
         aiRefined: true,
         modelUsed: response.modelUsed || response.provider || 'ai',
       };
