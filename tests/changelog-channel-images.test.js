@@ -130,7 +130,7 @@ test('resolveChannelBannerImage lấy được ảnh mới nhất, theo messageI
   assert.equal(byLink.fileName, 'old.png');
 });
 
-test('buildChannelImagePickerPresentation tạo đúng SelectMenu và 3 nút thao tác', async () => {
+test('buildChannelImagePickerPresentation tạo đúng SelectMenu và 4 nút thao tác', async () => {
   clearStudioSessionsForTest();
   const session = createStudioSession({ ownerId: '999999999999999999', drafts: [] });
   const client = makeFakeClient(SAMPLE_MESSAGES);
@@ -142,7 +142,7 @@ test('buildChannelImagePickerPresentation tạo đúng SelectMenu và 3 nút tha
   const selectJson = presentation.components[0].toJSON();
   assert.equal(selectJson.components[0].custom_id, `changelog_studio_channel_img:${session.id}`);
   assert.equal(selectJson.components[0].options.length, 2);
-  assert.equal(presentation.components[1].toJSON().components.length, 3);
+  assert.equal(presentation.components[1].toJSON().components.length, 4);
 });
 
 test('Chọn nhiều ảnh (tối đa 5) từ SelectMenu changelog_studio_channel_img gắn vào session và DM xem thử', async () => {

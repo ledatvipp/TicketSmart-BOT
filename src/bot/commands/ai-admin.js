@@ -19,10 +19,26 @@ import logger from '../utils/logger.js';
 
 function hasAiAdminPermission(interaction) {
   return Boolean(
-    interaction?.memberPermissions?.has?.(PermissionFlagsBits.ModerateMembers)
-    || interaction?.memberPermissions?.has?.(PermissionFlagsBits.Administrator)
+    interaction?.inGuild?.() !== false
+    && interaction?.guildId
+    && (
+      interaction?.memberPermissions?.has?.(PermissionFlagsBits.ModerateMembers)
+      || interaction?.memberPermissions?.has?.(PermissionFlagsBits.Administrator)
+      || interaction?.guild?.ownerId === interaction?.user?.id
+    ),
+  );
+}
+
+function isStrictAdmin(interaction) {
+  return Boolean(
+    interaction?.memberPermissions?.has?.(PermissionFlagsBits.Administrator)
     || interaction?.guild?.ownerId === interaction?.user?.id,
   );
+}
+
+function formatUsd(amount) {
+  const num = Number(amount) || 0;
+  return num >= 1 ? `$${num.toFixed(2)}` : `$${num.toFixed(4)}`;
 }
 
 function buildAskActionRow() {
@@ -266,6 +282,17 @@ export async function execute(interaction) {
       const cfgResp = await getConfig().catch(() => null);
       const rawCfg = cfgResp?.data || cfgResp || {};
       const modCfg = normalizeModerationConfig(rawCfg.moderationConfig);
+      let claudeModelInfo = 'Chưa cấu hình';
+      try {
+        const parsedClaude = typeof rawCfg.claudeConfig === 'string'
+          ? JSON.parse(rawCfg.claudeConfig || '{}')
+          : (rawCfg.claudeConfig || {});
+        if (parsedClaude?.answerModel || parsedClaude?.screenModel) {
+          claudeModelInfo = `\`${parsedClaude.answerModel || 'claude-opus-5-5'}\` / \`${parsedClaude.screenModel || 'claude-haiku-5-5'}\``;
+        }
+      } catch {
+        claudeModelInfo = '`claude-opus-5-5` / `claude-haiku-5-5`';
+      }
 
       const memMb = (process.memoryUsage().rss / 1024 / 1024).toFixed(1);
       const uptimeMin = Math.floor(process.uptime() / 60);
@@ -316,7 +343,7 @@ export async function execute(interaction) {
           },
           {
             name: '⚡ Hiệu năng Bot & AI Runtime',
-            value: `• Ping Discord WS: **${wsPing}ms** • RAM (RSS): **${memMb} MB** • Uptime: **${uptimeMin} phút**\n• AI Chính: \`${rawCfg.aiProvider || 'openrouter'}\` (\`${rawCfg.openRouterModel || process.env.OPENROUTER_MODEL || 'anthropic/claude-haiku-5.5'}\`)\n• AI Tác vụ nhẹ (MiniMax ưu tiên): \`${rawCfg.miniMaxModel || process.env.MINIMAX_MODEL || 'MiniMax-M3.1-Flash'}\``,
+            value: `• Ping Discord WS: **${wsPing}ms** • RAM (RSS): **${memMb} MB** • Uptime: **${uptimeMin} phút**\n• AI Chính: \`${rawCfg.aiProvider || 'openrouter'}\` (\`${rawCfg.openRouterModel || process.env.OPENROUTER_MODEL || 'anthropic/claude-haiku-5.5'}\`)\n• MiniMax: \`${rawCfg.miniMaxModel || process.env.MINIMAX_MODEL || 'MiniMax-M3.1-Flash'}\` • Claude API: ${claudeModelInfo}`,
             inline: false,
           }
         )
@@ -334,52 +361,79 @@ export async function execute(interaction) {
       const report = resp.data?.data || {};
       const cfg = report.config || {};
       const providers = report.providerStatus?.providers || {};
+      const claude = report.claudeStatus || {};
       const quota = report.miniMaxQuota;
       const byProv = report.dbUsage?.byProvider || {};
       const light = report.lightAiMetrics || {};
+      const showHints = isStrictAdmin(interaction);
+      const maskHint = (hint) => (showHints ? ` (${hint || 'none'})` : '');
 
+      const claudeReadyLabel = claude.configured
+        ? `🟢 Sẵn sàng${claude.lastTestStatus === 'ok' ? ' • OK' : ''}`
+        : '🔴 Chưa có Key';
       const providerLines = [
-        `• **MiniMax**: ${providers.minimax?.ready ? '🟢 Sẵn sàng' : '🔴 Chưa có Key'} • Model: \`${cfg.miniMaxModel || 'MiniMax-M3.1-Flash'}\` (${providers.minimax?.keyHint || 'none'})`,
-        `• **OpenRouter**: ${providers.openrouter?.ready ? '🟢 Sẵn sàng' : '🔴 Chưa có Key'} • Model: \`${cfg.openRouterModel || 'anthropic/claude-haiku-5.5'}\` (${providers.openrouter?.keyHint || 'none'})`,
-        `• **Chính sách Admin-Only:** ${cfg.aiAdminOnly ? '🔒 Đang bật (An toàn)' : '🔓 Đang tắt'}`,
-      ];
+        `• **MiniMax**: ${providers.minimax?.ready ? '🟢 Sẵn sàng' : '🔴 Chưa có Key'} • \`${cfg.miniMaxModel || 'MiniMax-M3.1-Flash'}\`${maskHint(providers.minimax?.keyHint)}`,
+        `• **OpenRouter**: ${providers.openrouter?.ready ? '🟢 Sẵn sàng' : '🔴 Chưa có Key'} • \`${cfg.openRouterModel || 'anthropic/claude-haiku-5.5'}\`${maskHint(providers.openrouter?.keyHint)}`,
+        `• **Claude API**: ${claudeReadyLabel} • \`${claude.answerModel || 'claude-opus-5-5'}\` / \`${claude.screenModel || 'claude-haiku-5-5'}\`${maskHint(claude.keyHint)}`,
+        claude.gatewayConfigured
+          ? `• **Claude Gateway**: 🟢 Đã gắn${claude.gatewayLastTestStatus === 'ok' ? ' • OK' : ''}${maskHint(claude.gatewayKeyHint)}`
+          : null,
+        `• **Admin-Only:** ${cfg.aiAdminOnly ? '🔒 Bật' : '🔓 Tắt'} • **Provider chính:** \`${cfg.aiProvider || 'openrouter'}\``,
+      ].filter(Boolean);
 
       const quotaLines = quota
         ? [
-            `• Chu kỳ 5 giờ còn: \`${renderProgressBar(quota.intervalRemainingPercent)}\` (Reset ${formatResetRelative(quota.intervalEndTime)})`,
-            `• Chu kỳ tuần còn: \`${renderProgressBar(quota.weeklyRemainingPercent)}\` (Reset ${formatResetRelative(quota.weeklyEndTime)})`,
+            `• **5 giờ:** \`${renderProgressBar(quota.intervalRemainingPercent)}\` (${formatResetRelative(quota.intervalEndTime)})`,
+            `• **Tuần:** \`${renderProgressBar(quota.weeklyRemainingPercent)}\` (${formatResetRelative(quota.weeklyEndTime)})`,
           ]
-        : ['• *Chưa lấy được hạn mức Coding Plan (hoặc không dùng key `sk-cp-`).*'];
+        : ['• *Chưa lấy được hạn mức Coding Plan (chỉ áp dụng key `sk-cp-`).*'];
+
+      const spend = claude.spend || {};
+      const claudeBudgetLines = [];
+      if (spend.tracked || spend.dailyLimitUsd > 0 || spend.totalLimitUsd > 0) {
+        const dayPct = spend.dailyLimitUsd > 0 ? Math.min(100, (spend.todayUsd / spend.dailyLimitUsd) * 100) : 0;
+        const totalPct = spend.totalLimitUsd > 0 ? Math.min(100, (spend.totalUsd / spend.totalLimitUsd) * 100) : 0;
+        claudeBudgetLines.push(
+          spend.dailyLimitUsd > 0
+            ? `• **Hôm nay:** ${formatUsd(spend.todayUsd)} / ${formatUsd(spend.dailyLimitUsd)} \`${renderProgressBar(dayPct, 8)}\``
+            : `• **Hôm nay:** ${formatUsd(spend.todayUsd)}`,
+          `• **Tháng này:** ${formatUsd(spend.monthUsd)} • **Tổng:** ${formatUsd(spend.totalUsd)}${spend.totalLimitUsd > 0 ? ` / ${formatUsd(spend.totalLimitUsd)} (${Math.round(totalPct)}%)` : ''}`,
+          spend.requests > 0 ? `• **Lượt ghi nhận:** \`${spend.requests.toLocaleString('vi-VN')}\` lượt` : '',
+        );
+      } else {
+        claudeBudgetLines.push('• *Chưa ghi nhận chi phí Claude trong bảng `AiSpendDaily`.*');
+      }
 
       const dbUsageLines = Object.entries(byProv).length
         ? Object.entries(byProv).map(
-            ([name, u]) => `• **${name}**: \`${u.requests}\` lượt • Lỗi: \`${u.failures}\` • Tokens: \`${(u.inputTokens + u.outputTokens).toLocaleString('vi-VN')}\``,
+            ([name, u]) => `• **${name}**: \`${u.requests}\` lượt • Lỗi \`${u.failures}\` • \`${(u.inputTokens + u.outputTokens).toLocaleString('vi-VN')}\` tok`,
           )
         : ['• *Chưa ghi nhận lượt gọi AI nào trong Database.*'];
 
       const lightProviders = Object.entries(light.providers || {}).map(
-        ([p, s]) => `${p}: ${s.successes}/${s.attempts} OK (${s.avgLatencyMs}ms)`,
+        ([p, s]) => `${p}: ${s.successes}/${s.attempts} (${s.avgLatencyMs}ms)`,
       );
 
       const embed = new EmbedBuilder()
         .setColor(0xF59E0B)
         .setTitle(`🤖 Sức Khỏe & Hạn Mức AI — ${interaction.guild.name}`)
-        .setDescription('Theo dõi trạng thái MiniMax Coding Plan, OpenRouter fallback, bộ đếm DB và Light AI Engine.')
+        .setDescription('Theo dõi **MiniMax**, **OpenRouter**, **Claude API**, ngân sách & hiệu năng Light AI Engine.')
         .addFields(
           { name: '⚙️ Trạng thái Providers', value: providerLines.join('\n'), inline: false },
-          { name: '🔋 Hạn mức MiniMax Coding Plan', value: quotaLines.join('\n'), inline: false },
-          { name: '📊 Thống kê AI Usage (Database)', value: dbUsageLines.join('\n'), inline: false },
+          { name: '🔋 MiniMax Coding Plan', value: quotaLines.join('\n'), inline: true },
+          { name: '💰 Ngân sách & Chi phí Claude', value: claudeBudgetLines.filter(Boolean).join('\n'), inline: true },
+          { name: '📊 AI Usage (Database)', value: dbUsageLines.join('\n'), inline: false },
           {
             name: '⚡ Light AI Engine (Runtime)',
             value: [
-              `• Tổng lượt xử lý: \`${light.totalRequests || 0}\` • Cache hits: \`${light.cacheHits || 0}\` • JSON Auto-Repair: \`${light.jsonRepairRescues || 0}\``,
+              `• Lượt xử lý: \`${light.totalRequests || 0}\` • Cache hits: \`${light.cacheHits || 0}\` • JSON Repair: \`${light.jsonRepairRescues || 0}\``,
               `• Model gần nhất: \`${light.lastModel || 'Chưa có'}\` (${light.lastLatencyMs || 0}ms)`,
               lightProviders.length ? `• Chi tiết: ${lightProviders.join(' • ')}` : '',
             ].filter(Boolean).join('\n'),
             inline: false,
           },
         )
-        .setFooter({ text: 'IS7MC AI Observatory • Dữ liệu thời gian thực' })
+        .setFooter({ text: showHints ? 'IS7MC AI Observatory • Chế độ Admin đầy đủ' : 'IS7MC AI Observatory • Đã ẩn keyHint' })
         .setTimestamp();
 
       return interaction.editReply({ embeds: [embed], allowedMentions: { parse: [] } });

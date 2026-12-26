@@ -497,6 +497,7 @@ export async function execute(interaction, { clientApi = apiClient } = {}) {
     const reply = {
       content: '❌ Chỉ Quản trị viên (Administrator) trong Server mới có quyền sử dụng `/watchdog`.',
       ephemeral: true,
+      allowedMentions: { parse: [] },
     };
     if (interaction.replied || interaction.deferred) await interaction.followUp(reply);
     else await interaction.reply(reply);
@@ -531,9 +532,9 @@ export async function execute(interaction, { clientApi = apiClient } = {}) {
     logger?.error?.(`[WatchdogCmd] Lỗi thực thi /watchdog ${subcommand}: ${err?.message || err}`);
     const errMsg = `❌ Lỗi: ${sanitizeDiscordText(err?.response?.data?.message || err?.message || 'Không rõ nguyên nhân', 300)}`;
     if (interaction.deferred || interaction.replied) {
-      await interaction.editReply({ content: errMsg, embeds: [], components: [] });
+      await interaction.editReply({ content: errMsg, embeds: [], components: [], allowedMentions: { parse: [] } });
     } else {
-      await interaction.reply({ content: errMsg, ephemeral: true });
+      await interaction.reply({ content: errMsg, ephemeral: true, allowedMentions: { parse: [] } });
     }
   }
 }

@@ -15,6 +15,7 @@ import {
   verifyControlGuildAdmin,
   openControlTab,
 } from '../handlers/controlInteractionHandler.js';
+import { openChangelogStudioInteraction } from '../handlers/changelogInteractionHandler.js';
 
 export const data = new SlashCommandBuilder()
   .setName('control')
@@ -65,24 +66,45 @@ export const data = new SlashCommandBuilder()
     sub
       .setName('canned')
       .setDescription('Quản lý Mẫu trả lời nhanh (Canned Responses) cho Staff'),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('watchdog')
+      .setDescription('Mở nhanh bảng AI Provider (MiniMax/OpenRouter) & Anti-Toxic Watchdog'),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('ai')
+      .setDescription('Mở nhanh cấu hình AI Providers & kiểm soát mô hình'),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('changelog')
+      .setDescription('Mở nhanh Broadcast Changelog Studio ngay từ /control'),
   );
 
 export async function execute(interaction, { clientApi = apiClient } = {}) {
   if (!verifyControlGuildAdmin(interaction)) {
     const content = '⛔ Chỉ Quản trị viên (Administrator) trong Server mới có quyền sử dụng `/control`.';
     if (interaction.deferred || interaction.replied) {
-      return interaction.editReply({ content, embeds: [], components: [] });
+      return interaction.editReply({ content, embeds: [], components: [], allowedMentions: { parse: [] } });
     }
-    return interaction.reply({ content, ephemeral: true });
+    return interaction.reply({ content, ephemeral: true, allowedMentions: { parse: [] } });
   }
 
   const sub = interaction.options?.getSubcommand?.() || 'dashboard';
+  if (sub === 'changelog') {
+    return openChangelogStudioInteraction(interaction, { clientApi });
+  }
+
   const subToTab = {
     dashboard: 'dashboard',
     cum: 'clusters',
     'loai-ticket': 'options',
     panel: 'config',
     canned: 'canned',
+    watchdog: 'watchdog',
+    ai: 'watchdog',
   };
   const targetTab = subToTab[sub] || 'dashboard';
 

@@ -544,6 +544,10 @@ export function buildChannelImagePickerPresentation(
       .setCustomId(`changelog_studio_channel_img_ai:${session.id}`)
       .setLabel('🎨 Dùng lại Banner AI')
       .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`changelog_studio_channel_img_clear:${session.id}`)
+      .setLabel('🗑️ Xóa ảnh')
+      .setStyle(ButtonStyle.Danger),
   );
   components.push(actionsRow);
 

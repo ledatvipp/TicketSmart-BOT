@@ -1099,6 +1099,22 @@ export async function generateServerDigestWithAi({
   return fallback;
 }
 
+function parseSafeJsonObject(raw, fallback = {}) {
+  if (!raw) return fallback;
+  if (typeof raw === 'object') return raw;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function getVnDayKey(date = new Date()) {
+  const vn = new Date(date.getTime() + 7 * 60 * 60 * 1000);
+  return vn.toISOString().slice(0, 10);
+}
+
 export async function getAiHealthReport({ guildId = process.env.GUILD_ID } = {}) {
   const effectiveGuildId = String(guildId || process.env.GUILD_ID || '').trim();
   const guildConfig = effectiveGuildId
@@ -1106,7 +1122,7 @@ export async function getAiHealthReport({ guildId = process.env.GUILD_ID } = {})
     : null;
 
   const effectiveCfg = { ...(guildConfig || {}), ...(effectiveGuildId ? { guildId: effectiveGuildId } : {}) };
-  const [providerStatus, miniMaxQuota, usageRows] = await Promise.all([
+  const [providerStatus, miniMaxQuota, usageRows, anthropicCred, gatewayCred, spendRows] = await Promise.all([
     getAiProviderStatus(effectiveCfg).catch(() => null),
     fetchMiniMaxCodingPlanQuota(effectiveCfg, { timeoutMs: 3500 }).catch(() => null),
     Promise.resolve(
@@ -1115,6 +1131,31 @@ export async function getAiHealthReport({ guildId = process.env.GUILD_ID } = {})
             ...(effectiveGuildId ? { where: { guildId: effectiveGuildId } } : {}),
             orderBy: { requests: 'desc' },
             take: 30,
+          })
+        : [],
+    ).catch(() => []),
+    Promise.resolve(
+      effectiveGuildId && prisma.aiProviderCredential?.findUnique
+        ? prisma.aiProviderCredential.findUnique({
+            where: { guildId_provider: { guildId: effectiveGuildId, provider: 'anthropic' } },
+            select: { keyHint: true, lastTestedAt: true, lastTestStatus: true },
+          })
+        : null,
+    ).catch(() => null),
+    Promise.resolve(
+      effectiveGuildId && prisma.aiProviderCredential?.findUnique
+        ? prisma.aiProviderCredential.findUnique({
+            where: { guildId_provider: { guildId: effectiveGuildId, provider: 'claude-gateway' } },
+            select: { keyHint: true, lastTestedAt: true, lastTestStatus: true },
+          })
+        : null,
+    ).catch(() => null),
+    Promise.resolve(
+      effectiveGuildId && prisma.aiSpendDaily?.findMany
+        ? prisma.aiSpendDaily.findMany({
+            where: { guildId: effectiveGuildId },
+            orderBy: { day: 'desc' },
+            take: 200,
           })
         : [],
     ).catch(() => []),
@@ -1140,6 +1181,47 @@ export async function getAiHealthReport({ guildId = process.env.GUILD_ID } = {})
     });
   }
 
+  const claudeCfg = parseSafeJsonObject(guildConfig?.claudeConfig, {});
+  const budgetCfg = parseSafeJsonObject(guildConfig?.aiBudgetConfig, {});
+  const todayKey = getVnDayKey();
+  const monthPrefix = todayKey.slice(0, 7);
+  let todayMicro = 0;
+  let monthMicro = 0;
+  let totalMicro = 0;
+  let claudeRequests = 0;
+  for (const row of Array.isArray(spendRows) ? spendRows : []) {
+    const cost = Number(row?.costMicroUsd) || 0;
+    totalMicro += cost;
+    claudeRequests += Number(row?.requests) || 0;
+    if (row?.day === todayKey) todayMicro += cost;
+    if (String(row?.day || '').startsWith(monthPrefix)) monthMicro += cost;
+  }
+
+  const envAnthropicReady = Boolean(String(process.env.ANTHROPIC_API_KEY || '').trim());
+  const claudeStatus = {
+    configured: Boolean(anthropicCred) || envAnthropicReady,
+    source: anthropicCred ? 'dashboard' : envAnthropicReady ? 'env' : null,
+    keyHint: anthropicCred?.keyHint || null,
+    lastTestStatus: anthropicCred?.lastTestStatus || null,
+    lastTestedAt: anthropicCred?.lastTestedAt || null,
+    gatewayConfigured: Boolean(gatewayCred),
+    gatewayKeyHint: gatewayCred?.keyHint || null,
+    gatewayLastTestStatus: gatewayCred?.lastTestStatus || null,
+    answerModel: claudeCfg.answerModel || 'claude-opus-5-5',
+    screenModel: claudeCfg.screenModel || 'claude-haiku-5-5',
+    answerEffort: claudeCfg.answerEffort || 'low',
+    spend: {
+      tracked: Array.isArray(spendRows) && spendRows.length > 0,
+      requests: claudeRequests,
+      todayUsd: Number((todayMicro / 1_000_000).toFixed(4)),
+      monthUsd: Number((monthMicro / 1_000_000).toFixed(4)),
+      totalUsd: Number((totalMicro / 1_000_000).toFixed(4)),
+      dailyLimitUsd: Number(budgetCfg.dailyUsd) || 0,
+      totalLimitUsd: Number(budgetCfg.totalUsd) || 0,
+      imageMonthlyLimitUsd: Number(budgetCfg.imageMonthlyUsd) || 0,
+    },
+  };
+
   return {
     guildId: effectiveGuildId,
     config: {
@@ -1149,6 +1231,7 @@ export async function getAiHealthReport({ guildId = process.env.GUILD_ID } = {})
       aiAdminOnly: guildConfig?.aiAdminOnly !== false,
     },
     providerStatus,
+    claudeStatus,
     miniMaxQuota,
     dbUsage: {
       byProvider,
