@@ -11,6 +11,7 @@ import {
   DEFAULT_TEMPVOICE_CATEGORY_ID,
   DEFAULT_TEMPVOICE_CREATOR_NAME,
   DEFAULT_TEMPVOICE_INTERFACE_CHANNEL_ID,
+  DEFAULT_TEMPVOICE_ROOM_TEMPLATE,
   DEFAULT_TEMPVOICE_STATE_PATH,
   computePrivacyPatch,
   createStateStore,
@@ -656,12 +657,23 @@ export async function toggleWaitingRoom(channel, room, config) {
 
   // Create waiting room right below the main room using the category's base overwrites
   const overwrites = cloneCategoryOverwrites(channel.parent);
+  if (!Array.isArray(room.baseMemberRoleIds) || room.baseMemberRoleIds.length === 0) {
+    room.baseMemberRoleIds = detectBaseMemberRoleIds(
+      channel.parent?.permissionOverwrites?.cache || channel.permissionOverwrites.cache,
+      guild.roles.cache,
+      guild.id,
+    );
+  }
+  ensureOverwrite(overwrites, guild.id, 0, 0n, PermissionFlagsBits.Speak);
+  for (const roleId of room.baseMemberRoleIds) {
+    ensureOverwrite(overwrites, roleId, 0, 0n, PermissionFlagsBits.Speak);
+  }
   const botId = guild.members.me?.id;
   if (botId) {
     ensureOverwrite(overwrites, botId, 1, PermissionFlagsBits.ViewChannel | PermissionFlagsBits.Connect | PermissionFlagsBits.ManageChannels | PermissionFlagsBits.MoveMembers, 0n);
   }
-  // Ensure owner can see/join waiting room
-  ensureOverwrite(overwrites, room.ownerId, 1, PermissionFlagsBits.ViewChannel | PermissionFlagsBits.Connect | PermissionFlagsBits.MoveMembers, 0n);
+  // Ensure owner can see/join/speak in waiting room
+  ensureOverwrite(overwrites, room.ownerId, 1, PermissionFlagsBits.ViewChannel | PermissionFlagsBits.Connect | PermissionFlagsBits.Speak | PermissionFlagsBits.MoveMembers, 0n);
 
   const waitName = sanitizeRoomText(`⏳ Chờ • ${channel.name.replace(/^🔊\s*/, '')}`, 100) || '⏳ Phòng chờ';
   const waitChannel = await guild.channels.create({
