@@ -9,6 +9,7 @@ import apiClient from '../utils/api.js';
 import logger from '../utils/logger.js';
 import { buildStage2Presentation } from '../ui/meeting-presentation.js';
 import { handleVoiceStateForRecorder } from '../services/meetingVoiceRecorder.js';
+import { handleTempVoiceStateUpdate } from '../services/tempVoiceService.js';
 
 export const name = Events.VoiceStateUpdate;
 export const once = false;
@@ -71,6 +72,11 @@ function scheduleCheckinEmbedRefresh(client, meetingId) {
 }
 
 export async function execute(oldState, newState) {
+  // 0. Xử lý TempVoice (Join-to-Create, phòng chờ và tự xóa phòng trống khi user rời!)
+  handleTempVoiceStateUpdate(oldState, newState).catch((err) => {
+    logger.warn(`[TempVoice] Lỗi xử lý voiceStateUpdate: ${err.message}`);
+  });
+
   // 1. Luôn thông báo cho bộ ghi âm Thư ký AI để kiểm tra phòng trống 3 phút
   handleVoiceStateForRecorder(oldState, newState);
 

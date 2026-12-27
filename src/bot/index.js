@@ -23,6 +23,7 @@ import { registerChangelogHandlers } from './handlers/changelogInteractionHandle
 import { registerCommunityHandlers } from './handlers/communityInteractionHandler.js';
 import { registerControlHandlers } from './handlers/controlInteractionHandler.js';
 import { registerFaqHandlers } from './commands/faq.js';
+import { registerTempVoiceHandlers } from './handlers/tempVoiceInteractionHandler.js';
 import { validateEnv } from '../lib/env.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -83,6 +84,7 @@ registerChangelogHandlers(client);
 registerCommunityHandlers(client);
 registerControlHandlers(client);
 registerFaqHandlers(client);
+registerTempVoiceHandlers(client);
 
 // Khởi chạy Schedulers khi bot sẵn sàng
 client.once('ready', () => {
