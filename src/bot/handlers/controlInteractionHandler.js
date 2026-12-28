@@ -2,6 +2,8 @@
 // Handler Điều Khiển Discord Control Center (/control)
 // ========================
 
+import { access, mkdir, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import {
   ModalBuilder,
   TextInputBuilder,
@@ -903,7 +905,7 @@ async function handleControlButton(interaction, deps = {}) {
     await interaction.deferUpdate();
     const updated = await patchControlModerationConfig(clientApi, headers, (cur) => ({
       unverifiedChatCooldownEnabled: !cur.unverifiedChatCooldownEnabled,
-      unverifiedChatCooldownSeconds: cur.unverifiedChatCooldownSeconds > 0 ? cur.unverifiedChatCooldownSeconds : 15,
+      unverifiedChatCooldownSeconds: cur.unverifiedChatCooldownSeconds > 0 ? cur.unverifiedChatCooldownSeconds : 5,
     }));
     const presentation = await loadControlTabPresentation('watchdog', { clientApi, headers });
     await interaction.editReply({
@@ -1338,6 +1340,38 @@ export async function handleControlInteraction(interaction, deps = {}) {
   return false;
 }
 
+async function applyUnverifiedCooldown5sOnce() {
+  const markerPath = resolve(process.cwd(), 'uploads', '.unverified-cooldown-5s-applied');
+  try {
+    await access(markerPath);
+    return;
+  } catch {
+    // Marker not yet present; run one-shot migration via live API
+  }
+
+  try {
+    const actorHeaders = {
+      'X-Bot-Actor': JSON.stringify({ discordId: 'system', username: 'WatchdogSync', isAdmin: true }),
+    };
+    const res = await apiClient.get('/api/config', { timeout: 10_000, headers: actorHeaders });
+    const rawConfig = res?.data?.data || {};
+    const curMod = normalizeModerationConfig(rawConfig.moderationConfig || {});
+    const nextMod = normalizeModerationConfig({
+      ...curMod,
+      unverifiedChatCooldownEnabled: true,
+      unverifiedChatCooldownSeconds: 5,
+    });
+    await apiClient.put('/api/config', { moderationConfig: nextMod }, { timeout: 10_000, headers: actorHeaders });
+    clearConfigCache();
+
+    await mkdir(dirname(markerPath), { recursive: true });
+    await writeFile(markerPath, JSON.stringify({ appliedAt: new Date().toISOString(), seconds: 5 }), 'utf8');
+    logger?.info?.('[WatchdogSync] Đã cập nhật one-shot cooldown người chưa Xác thực về 5s/tin.');
+  } catch (err) {
+    logger?.warn?.(`[WatchdogSync] Chưa thể đồng bộ cooldown 5s qua API: ${err?.message || err}`);
+  }
+}
+
 export function registerControlHandlers(client) {
   client.on('interactionCreate', async (interaction) => {
     try {
@@ -1347,5 +1381,12 @@ export function registerControlHandlers(client) {
     } catch (err) {
       logger?.error?.(`[ControlCenter] Unhandled error: ${extractControlErrorMessage(err)}`);
     }
+  });
+
+  client.once('ready', () => {
+    const timer = setTimeout(() => {
+      applyUnverifiedCooldown5sOnce().catch(() => {});
+    }, 5000);
+    timer.unref?.();
   });
 }

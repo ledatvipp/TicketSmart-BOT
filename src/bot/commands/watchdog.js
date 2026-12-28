@@ -135,6 +135,25 @@ export const data = new SlashCommandBuilder()
           .setDescription('Áp dụng đổi lại tên khi chạy scan (False = chỉ xem trước)')
           .setRequired(false),
       ),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('cooldown')
+      .setDescription('Cấu hình cooldown chat riêng cho tài khoản chưa Xác thực')
+      .addIntegerOption((opt) =>
+        opt
+          .setName('giay')
+          .setDescription('Số giây giữa 2 tin nhắn (0–300, VD: 5)')
+          .setRequired(false)
+          .setMinValue(0)
+          .setMaxValue(300),
+      )
+      .addBooleanOption((opt) =>
+        opt
+          .setName('bat_tat')
+          .setDescription('Bật hoặc tắt cooldown người chưa Xác thực')
+          .setRequired(false),
+      ),
   );
 
 async function fetchModerationConfig(clientApi, headers) {
@@ -492,6 +511,32 @@ async function handleNicknameSubcommand(interaction, clientApi, headers) {
   });
 }
 
+async function handleCooldownSubcommand(interaction, clientApi, headers) {
+  await interaction.deferReply({ ephemeral: true });
+  const secondsOpt = interaction.options.getInteger('giay');
+  const toggleOpt = interaction.options.getBoolean('bat_tat');
+  const { modCfg } = await fetchModerationConfig(clientApi, headers);
+
+  if (secondsOpt === null && toggleOpt === null) {
+    await interaction.editReply({
+      content: `⏳ Cooldown chat cho tài khoản chưa **Xác thực**: **${modCfg.unverifiedChatCooldownEnabled ? 'BẬT' : 'TẮT'}** — **${modCfg.unverifiedChatCooldownSeconds} giây / 1 tin nhắn**.`,
+      allowedMentions: { parse: [] },
+    });
+    return;
+  }
+
+  const nextMod = {
+    ...modCfg,
+    ...(secondsOpt !== null ? { unverifiedChatCooldownSeconds: secondsOpt } : {}),
+    ...(toggleOpt !== null ? { unverifiedChatCooldownEnabled: toggleOpt } : {}),
+  };
+  const updated = await saveModerationConfig(clientApi, headers, nextMod);
+  await interaction.editReply({
+    content: `✅ Đã cập nhật cooldown chat cho tài khoản chưa **Xác thực**: **${updated.unverifiedChatCooldownEnabled ? 'BẬT' : 'TẮT'}** — **${updated.unverifiedChatCooldownSeconds} giây / 1 tin nhắn**.`,
+    allowedMentions: { parse: [] },
+  });
+}
+
 export async function execute(interaction, { clientApi = apiClient } = {}) {
   if (!verifyControlGuildAdmin(interaction)) {
     const reply = {
@@ -526,6 +571,10 @@ export async function execute(interaction, { clientApi = apiClient } = {}) {
     }
     if (subcommand === 'nickname') {
       await handleNicknameSubcommand(interaction, clientApi, headers);
+      return;
+    }
+    if (subcommand === 'cooldown') {
+      await handleCooldownSubcommand(interaction, clientApi, headers);
       return;
     }
   } catch (err) {

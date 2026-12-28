@@ -32,7 +32,7 @@ export const MODERATION_DEFAULTS = Object.freeze({
   reviewConfidence: 0.8, incidentQuietSeconds: 60, evidenceRetentionDays: 30, metadataRetentionDays: 90,
   antiToxicEnabled: true, antiWarEnabled: false, autoDeleteToxic: false, blockedKeywords: [],
   warSlowmodeSeconds: 15, warTriggerCount: 4,
-  unverifiedChatCooldownEnabled: true, unverifiedChatCooldownSeconds: 15,
+  unverifiedChatCooldownEnabled: true, unverifiedChatCooldownSeconds: 5,
   antiImpersonationEnabled: true, antiImpersonationNotifyUser: true, impersonationFallbackPrefix: 'Thành viên',
   blockedNameTerms: [], allowedNameTerms: [],
   aiWatchdogEnabled: true, aiWatchdogProvider: 'auto', aiWatchdogMinConfidence: 0.90,
