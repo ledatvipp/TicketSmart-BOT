@@ -62,6 +62,13 @@ const EXCLUDED_WATCHDOG_CATEGORY_IDS = new Set([
 
 export const DEFAULT_VERIFIED_ROLE_ID = '1543196526946291783'; // Role Xác thực (link tài khoản Minecraft)
 export const MAIN_CHAT_CHANNEL_ID = '1509925929722445864'; // #┃💭┃ᴄʜᴀᴛ
+export const WAR_CHAT_CHANNEL_IDS = Object.freeze([
+  '1587136523437084752', // #┃⚔️┃ᴡᴀʀ-ᴄʜᴀᴛ (Miễn kiểm duyệt Anti-Toxic, vẫn chặn RMT/scam/spam/link)
+]);
+export function isWarChatChannel(channelId, parentId = '') {
+  return WAR_CHAT_CHANNEL_IDS.includes(String(channelId || ''))
+    || WAR_CHAT_CHANNEL_IDS.includes(String(parentId || ''));
+}
 export const LIVE_CHAT_CATEGORY_ID = '1391381175708418180'; // 🎪 ⭑ Live Chat
 export const LIVE_CHAT_CHANNEL_IDS = Object.freeze([
   '1412018905399951431', // #cʜᴀᴛ﹒sᴍᴘ
@@ -1005,10 +1012,13 @@ export async function handleChatWatchdog(message, rawConfig = {}, options = {}) 
   userMessageHistory.set(userKey, uHistory);
 
   // 2. Kiểm tra Ngôn từ Toxic / Chửi bậy trực tiếp & Chẻ câu lách luật ("sv lag thi deo sửa", "sv óc cu]", "thg lol"...)
-  const singleToxic = toxicEvidence(content, modCfg);
-  const toxic = singleToxic
-    ? { ...singleToxic, messageIds: [message.id] }
-    : detectSplitMessageToxic(uHistory, channelId, modCfg, now);
+  const isWarChat = isWarChatChannel(channelId, message.channel?.parentId);
+  const singleToxic = isWarChat ? null : toxicEvidence(content, modCfg);
+  const toxic = isWarChat
+    ? null
+    : (singleToxic
+      ? { ...singleToxic, messageIds: [message.id] }
+      : detectSplitMessageToxic(uHistory, channelId, modCfg, now));
 
   // 3. Kiểm tra Gạ giao dịch tiền thật trái phép (RMT / VNĐ - SkyBotNet trading_vnd)
   const rmt = !toxic ? rmtEvidence(content) : null;
@@ -1052,11 +1062,12 @@ export async function handleChatWatchdog(message, rawConfig = {}, options = {}) 
     cHistory.push({ id: message.id, userId, authorName, content, at: now });
     channelMessageHistory.set(channelKey, cHistory);
 
-    const triggeredWar = await maybeTriggerDramaSlowmode(message.channel, message.guild, modCfg, cHistory, now);
+    const triggeredWar = isWarChat ? false : await maybeTriggerDramaSlowmode(message.channel, message.guild, modCfg, cHistory, now);
 
     // Tầng 2 (SkyBotNet Context-Aware Batch AI): chỉ đẩy vào lô 5s khi được bật và qua bộ lọc sơ bộ tiết kiệm token
     const allowAiInEnv = process.env.NODE_ENV !== 'test' || options?.enableAiBatchInTest === true;
     const aiAllowed = allowAiInEnv
+      && !isWarChat
       && !triggeredWar
       && modCfg.antiToxicEnabled !== false
       && modCfg.aiWatchdogEnabled !== false
