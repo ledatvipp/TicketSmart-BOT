@@ -78,6 +78,20 @@ const client = new Client({
   },
 });
 
+// Bắt lỗi Discord Gateway / Shard để tránh Uncaught Exception làm sập Bot khi mạng chập chờn
+client.on('error', (error) => {
+  logRuntimeError(logger, 'Discord Client Error:', error);
+});
+client.on('shardError', (error, shardId) => {
+  logRuntimeError(logger, `Discord Shard #${shardId} Error:`, error);
+});
+client.on('shardDisconnect', (event, shardId) => {
+  logger.warn(`Discord Shard #${shardId} bị ngắt kết nối (code=${event?.code ?? 'unknown'}). Đang chờ tự kết nối lại...`);
+});
+client.on('shardReconnecting', (shardId) => {
+  logger.info(`Discord Shard #${shardId} đang kết nối lại...`);
+});
+
 // Đăng ký router xử lý tương tác cuộc họp, changelog, góp ý, giftcode, control center & faq (Buttons & Modals)
 registerMeetingHandlers(client);
 registerChangelogHandlers(client);
@@ -157,6 +171,7 @@ process.on('unhandledRejection', (error) => {
 });
 
 process.on('uncaughtException', (error) => {
+  console.error('[BOT UNCAUGHT EXCEPTION]', error?.stack || error?.message || error);
   logRuntimeError(logger, 'Uncaught Exception:', error);
   setTimeout(() => process.exit(1), 250).unref();
 });

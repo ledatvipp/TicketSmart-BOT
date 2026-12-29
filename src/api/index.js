@@ -562,6 +562,20 @@ async function shutdown(signal) {
   });
 }
 
+process.on('unhandledRejection', (reason) => {
+  console.error('[API UNHANDLED REJECTION]', reason instanceof Error ? (reason.stack || reason.message) : reason);
+});
+process.on('uncaughtException', (error) => {
+  console.error('[API UNCAUGHT EXCEPTION]', error?.stack || error?.message || error);
+  setTimeout(() => process.exit(1), 250).unref();
+});
+httpServer.on('error', (error) => {
+  console.error('[API HTTP SERVER ERROR]', error?.stack || error?.message || error);
+  if (error?.code === 'EADDRINUSE' || error?.code === 'EACCES') {
+    setTimeout(() => process.exit(1), 250).unref();
+  }
+});
+
 process.once('SIGINT', () => shutdown('SIGINT'));
 process.once('SIGTERM', () => shutdown('SIGTERM'));
 
