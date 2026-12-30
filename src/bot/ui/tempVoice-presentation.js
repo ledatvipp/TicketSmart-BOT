@@ -258,8 +258,90 @@ export function buildWaitingRoomPromptPayload({ roomId, userId, displayName, ava
   };
 }
 
+export function buildRoomWelcomePayload(channel, room = {}, interfaceChannelId = '') {
+  const regionMeta = getRegionMeta(room.region);
+  const bitrateKbps = Math.round((channel?.bitrate || room.bitrate || 96000) / 1000);
+  const limitLabel = room.userLimit > 0 ? `${room.userLimit} người` : 'Không giới hạn';
+  const interfaceRef = interfaceChannelId ? `<#${interfaceChannelId}>` : 'kênh cài đặt Voice';
+
+  const embed = new EmbedBuilder()
+    .setColor(TEMPVOICE_EMBED_COLOR)
+    .setTitle('🎧 Chào mừng đến phòng Voice tạm thời!')
+    .setDescription(
+      [
+        `• **Chủ phòng:** ${room.ownerId ? `<@${room.ownerId}>` : 'Không rõ'}`,
+        `• **Giới hạn:** ${limitLabel} • **Âm thanh:** ${bitrateKbps} kbps`,
+        `• **Vùng SV:** ${regionMeta.emoji} ${regionMeta.label}`,
+        '',
+        `💡 Cài đặt của bạn sẽ được **tự động ghi nhớ** cho lần tạo phòng sau (dùng \`/voice reset\` để đặt lại).`,
+        `🎛️ Bảng điều khiển đầy đủ 15 nút tại ${interfaceRef}.`,
+      ].join('\n'),
+    )
+    .setFooter({ text: 'Dùng nhanh các nút bên dưới hoặc lệnh /voice' })
+    .setTimestamp();
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('tempvoice_btn:name')
+      .setLabel('Đổi tên')
+      .setEmoji('✏️')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('tempvoice_btn:quick_lock')
+      .setLabel('Khóa/Mở')
+      .setEmoji('🔒')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('tempvoice_btn:limit')
+      .setLabel('Giới hạn')
+      .setEmoji('👥')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('tempvoice_btn:waiting')
+      .setLabel('Phòng chờ')
+      .setEmoji('⏳')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('tempvoice_btn:info')
+      .setLabel('Trạng thái')
+      .setEmoji('ℹ️')
+      .setStyle(ButtonStyle.Secondary),
+  );
+
+  return {
+    embeds: [embed],
+    components: [row],
+    allowedMentions: { parse: [] },
+  };
+}
+
+export function buildOwnerLeftClaimPayload(oldOwnerId) {
+  const embed = new EmbedBuilder()
+    .setColor(0xFACC15)
+    .setTitle('👑 Chủ phòng đã rời đi')
+    .setDescription(
+      `Chủ phòng trước (<@${oldOwnerId}>) vừa rời khỏi phòng Voice.\nThành viên đang ở trong phòng có thể nhấn nút bên dưới để nhận quyền quản lý phòng ngay.`,
+    )
+    .setTimestamp();
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('tempvoice_btn:claim')
+      .setLabel('Nhận quyền chủ phòng')
+      .setEmoji('👑')
+      .setStyle(ButtonStyle.Primary),
+  );
+
+  return {
+    embeds: [embed],
+    components: [row],
+    allowedMentions: { parse: [] },
+  };
+}
+
 export function buildRoomInfoEmbed(channel, room = {}) {
   const regionMeta = getRegionMeta(room.region);
+  const bitrateKbps = Math.round((channel?.bitrate || room.bitrate || 96000) / 1000);
   const trusted = Array.isArray(room.trustedUserIds) && room.trustedUserIds.length
     ? room.trustedUserIds.slice(0, 15).map((id) => `<@${id}>`).join(', ')
     : 'Chưa có';
@@ -273,6 +355,7 @@ export function buildRoomInfoEmbed(channel, room = {}) {
     .addFields(
       { name: '👑 Chủ phòng', value: room.ownerId ? `<@${room.ownerId}>` : 'Không rõ', inline: true },
       { name: '👥 Giới hạn', value: room.userLimit > 0 ? `${room.userLimit} người` : 'Không giới hạn', inline: true },
+      { name: '🎚️ Bitrate', value: `${bitrateKbps} kbps`, inline: true },
       { name: '🌐 Vùng SV', value: `${regionMeta.emoji} ${regionMeta.label}`, inline: true },
       {
         name: '🔐 Trạng thái',

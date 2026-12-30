@@ -8,33 +8,66 @@ import {
   PermissionsBitField,
 } from 'discord.js';
 import {
+  DEFAULT_TEMPVOICE_BITRATE,
   DEFAULT_TEMPVOICE_CATEGORY_ID,
   DEFAULT_TEMPVOICE_CREATOR_NAME,
   DEFAULT_TEMPVOICE_INTERFACE_CHANNEL_ID,
   DEFAULT_TEMPVOICE_ROOM_TEMPLATE,
   DEFAULT_TEMPVOICE_STATE_PATH,
+  buildSafeDefaultRoomName,
+  checkRenameWindow,
   computePrivacyPatch,
   createStateStore,
   detectBaseMemberRoleIds,
-  formatRoomName,
   getRegionMeta,
   normalizeGuildVoiceConfig,
   parseRoomLimit,
   sanitizeRoomText,
+  upsertUserPref,
+  validateAndCleanRoomName,
 } from './tempVoiceCore.js';
 import {
   renderTempVoiceLegendPng,
   syncTempVoiceApplicationEmojis,
 } from '../utils/tempVoiceGraphics.js';
 import {
+  buildOwnerLeftClaimPayload,
+  buildRoomWelcomePayload,
   buildTempVoiceInterfacePayload,
   buildWaitingRoomPromptPayload,
 } from '../ui/tempVoice-presentation.js';
+import { toxicEvidence } from '../../moderation/policy.js';
 import logger from '../utils/logger.js';
 
 const CREATOR_COOLDOWN_MS = 2500;
 const EMPTY_CLEANUP_GRACE_MS = 800;
-const RENAME_COOLDOWN_MS = 30_000;
+
+const OWNER_VOICE_ALLOW_BITS =
+  PermissionFlagsBits.ViewChannel |
+  PermissionFlagsBits.Connect |
+  PermissionFlagsBits.Speak |
+  PermissionFlagsBits.Stream |
+  PermissionFlagsBits.UseVAD |
+  PermissionFlagsBits.SendMessages |
+  PermissionFlagsBits.ReadMessageHistory |
+  PermissionFlagsBits.EmbedLinks |
+  PermissionFlagsBits.AttachFiles |
+  PermissionFlagsBits.PrioritySpeaker;
+
+const OWNER_VOICE_ALLOW_OBJ = Object.freeze({
+  ViewChannel: true,
+  Connect: true,
+  Speak: true,
+  Stream: true,
+  UseVAD: true,
+  SendMessages: true,
+  ReadMessageHistory: true,
+  EmbedLinks: true,
+  AttachFiles: true,
+  PrioritySpeaker: true,
+});
+
+const isToxicRoomName = (text) => Boolean(toxicEvidence(text));
 
 const store = createStateStore(DEFAULT_TEMPVOICE_STATE_PATH);
 let memoryState = { version: 1, guilds: {} };
@@ -43,7 +76,8 @@ let stateLoaded = false;
 const creatingUsers = new Set();
 const creatorCooldowns = new Map();
 const cleanupTimers = new Map();
-const renameCooldowns = new Map();
+const renameHistory = new Map();
+const ownerLeftNotified = new Set();
 const cachedEmojiMaps = new Map();
 
 async function ensureLoaded() {
@@ -71,6 +105,20 @@ export function isTempVoiceAdmin(member) {
   if (!member) return false;
   if (member.guild?.ownerId && String(member.id) === String(member.guild.ownerId)) return true;
   return Boolean(member.permissions?.has?.(PermissionFlagsBits.Administrator));
+}
+
+export function isProtectedFromRoomModeration(member) {
+  if (!member) return true;
+  if (member.user?.bot) return true;
+  if (member.guild?.ownerId && String(member.id) === String(member.guild.ownerId)) return true;
+  return Boolean(
+    member.permissions?.any?.([
+      PermissionFlagsBits.Administrator,
+      PermissionFlagsBits.ModerateMembers,
+      PermissionFlagsBits.ManageChannels,
+      PermissionFlagsBits.MoveMembers,
+    ]),
+  );
 }
 
 function getHumanMemberCount(voiceChannel) {
@@ -338,6 +386,8 @@ async function destroyTempRoom(guild, config, roomId, reason = 'TempVoice: phòn
     clearTimeout(cleanupTimers.get(roomId));
     cleanupTimers.delete(roomId);
   }
+  renameHistory.delete(roomId);
+  ownerLeftNotified.delete(roomId);
 
   if (room?.waitingRoomId) {
     const waitCh = guild.channels.cache.get(room.waitingRoomId)
@@ -394,20 +444,51 @@ async function createTempVoiceRoom(member, config) {
   let createdChannel = null;
   try {
     const guild = member.guild;
+
+    // Anti-duplicate: if user already owns an active room, move them back instead of creating a second one
+    for (const [existingRoomId, existingRoom] of Object.entries(config.rooms || {})) {
+      if (String(existingRoom?.ownerId) !== userId) continue;
+      const existingCh = guild.channels.cache.get(existingRoomId)
+        || await guild.channels.fetch(existingRoomId).catch(() => null);
+      if (existingCh) {
+        await member.voice.setChannel(existingCh, 'TempVoice: chuyển về phòng hiện có').catch(() => {});
+        return;
+      }
+      delete config.rooms[existingRoomId];
+    }
+
     const category = guild.channels.cache.get(config.categoryId)
       || await guild.channels.fetch(config.categoryId).catch(() => null);
 
+    const pref = config.userPrefs?.[userId] || null;
+    const prefTrusted = Array.isArray(pref?.trustedUserIds)
+      ? pref.trustedUserIds.map(String).filter((id) => id && id !== userId)
+      : [];
+    const prefBlocked = Array.isArray(pref?.blockedUserIds)
+      ? pref.blockedUserIds.map(String).filter((id) => id && id !== userId && !prefTrusted.includes(id))
+      : [];
+
     const overwrites = cloneCategoryOverwrites(category);
-    const ownerAllow =
+    ensureOverwrite(overwrites, userId, 1, OWNER_VOICE_ALLOW_BITS, 0n);
+
+    const trustAllow =
       PermissionFlagsBits.ViewChannel |
       PermissionFlagsBits.Connect |
       PermissionFlagsBits.Speak |
-      PermissionFlagsBits.Stream |
-      PermissionFlagsBits.SendMessages |
-      PermissionFlagsBits.MoveMembers |
-      PermissionFlagsBits.MuteMembers |
-      PermissionFlagsBits.DeafenMembers;
-    ensureOverwrite(overwrites, userId, 1, ownerAllow, 0n);
+      PermissionFlagsBits.SendMessages;
+    for (const tid of prefTrusted) {
+      ensureOverwrite(overwrites, tid, 1, trustAllow, 0n);
+    }
+
+    const blockDeny =
+      PermissionFlagsBits.ViewChannel |
+      PermissionFlagsBits.Connect |
+      PermissionFlagsBits.SendMessages;
+    for (const bid of prefBlocked) {
+      const cachedTarget = guild.members.cache.get(bid);
+      if (cachedTarget && isProtectedFromRoomModeration(cachedTarget)) continue;
+      ensureOverwrite(overwrites, bid, 1, 0n, blockDeny);
+    }
 
     const botId = guild.members.me?.id || member.client?.user?.id;
     if (botId) {
@@ -427,14 +508,26 @@ async function createTempVoiceRoom(member, config) {
     );
 
     const displayName = member.displayName || member.user?.globalName || member.user?.username || 'Member';
-    const roomName = formatRoomName(config.defaultRoomTemplate, displayName);
+    const prefNameCheck = pref?.lastName
+      ? validateAndCleanRoomName(pref.lastName, { extraToxicCheck: isToxicRoomName })
+      : { ok: false };
+    const roomName = prefNameCheck.ok
+      ? prefNameCheck.name
+      : buildSafeDefaultRoomName(config.defaultRoomTemplate, displayName, userId, { extraToxicCheck: isToxicRoomName });
+
+    const userLimit = Number.isInteger(pref?.lastLimit) ? pref.lastLimit : (config.defaultUserLimit || 0);
+    const maxBitrate = guild.maximumBitrate || 96000;
+    const desiredBitrate = pref?.lastBitrate ? pref.lastBitrate * 1000 : (config.defaultBitrate || DEFAULT_TEMPVOICE_BITRATE);
+    const bitrate = Math.max(8000, Math.min(desiredBitrate, maxBitrate));
+    const regionMeta = getRegionMeta(pref?.lastRegion || 'auto');
 
     createdChannel = await guild.channels.create({
       name: roomName,
       type: ChannelType.GuildVoice,
       parent: category?.id || undefined,
-      userLimit: config.defaultUserLimit || 0,
-      bitrate: Math.min(config.defaultBitrate || 64000, guild.maximumBitrate || 96000),
+      userLimit,
+      bitrate,
+      ...(regionMeta.rtcRegion ? { rtcRegion: regionMeta.rtcRegion } : {}),
       permissionOverwrites: overwrites,
       reason: `TempVoice: phòng tự động của ${member.user?.username || userId}`,
     });
@@ -449,10 +542,11 @@ async function createTempVoiceRoom(member, config) {
       hidden: false,
       chatClosed: false,
       waitingEnabled: false,
-      userLimit: config.defaultUserLimit || 0,
-      region: 'auto',
-      trustedUserIds: [],
-      blockedUserIds: [],
+      userLimit,
+      bitrate,
+      region: regionMeta.value,
+      trustedUserIds: [...prefTrusted],
+      blockedUserIds: [...prefBlocked],
       baseMemberRoleIds,
       createdAt: Date.now(),
     };
@@ -465,6 +559,15 @@ async function createTempVoiceRoom(member, config) {
       await destroyTempRoom(guild, config, createdChannel.id, 'TempVoice: người dùng rời trước khi vào phòng');
       await persistState();
       return;
+    }
+
+    if (typeof createdChannel.send === 'function') {
+      const welcome = buildRoomWelcomePayload(
+        createdChannel,
+        config.rooms[createdChannel.id],
+        config.interfaceChannelId,
+      );
+      await createdChannel.send(welcome).catch(() => {});
     }
 
     logger?.info?.(`[TempVoice] Tạo phòng "${roomName}" (${createdChannel.id}) cho ${displayName}.`);
@@ -514,18 +617,29 @@ export async function handleTempVoiceStateUpdate(oldState, newState) {
   const newChId = newState?.channelId;
   if (oldChId === newChId) return;
 
-  // 1. User left a tracked room -> schedule cleanup if empty
+  // 1. User left a tracked room -> schedule cleanup if empty, or prompt claim if owner left
   if (oldChId && config.rooms?.[oldChId]) {
+    const oldRoom = config.rooms[oldChId];
     const oldCh = oldState.channel || guild.channels.cache.get(oldChId);
     if (!oldCh || getHumanMemberCount(oldCh) === 0) {
       scheduleEmptyCleanup(guild, config, oldChId);
+    } else if (String(member.id) === String(oldRoom.ownerId) && !ownerLeftNotified.has(oldChId)) {
+      ownerLeftNotified.add(oldChId);
+      if (typeof oldCh.send === 'function') {
+        await oldCh.send(buildOwnerLeftClaimPayload(oldRoom.ownerId)).catch(() => {});
+      }
     }
   }
 
-  // 2. User joined a tracked room -> cancel pending cleanup
-  if (newChId && config.rooms?.[newChId] && cleanupTimers.has(newChId)) {
-    clearTimeout(cleanupTimers.get(newChId));
-    cleanupTimers.delete(newChId);
+  // 2. User joined a tracked room -> cancel pending cleanup & reset owner-left flag if owner returns
+  if (newChId && config.rooms?.[newChId]) {
+    if (cleanupTimers.has(newChId)) {
+      clearTimeout(cleanupTimers.get(newChId));
+      cleanupTimers.delete(newChId);
+    }
+    if (String(member.id) === String(config.rooms[newChId].ownerId)) {
+      ownerLeftNotified.delete(newChId);
+    }
   }
 
   // 3. User joined Join-to-Create channel
@@ -534,12 +648,21 @@ export async function handleTempVoiceStateUpdate(oldState, newState) {
     return;
   }
 
-  // 4. User joined a waiting room -> notify room owner in main room's text chat
+  // 4. User joined a waiting room -> smart handling for blocked/trusted, else notify owner
   if (newChId) {
     const found = findRoomByChannelOrWaiting(config, newChId);
     if (found?.isWaiting && String(member.id) !== String(found.room.ownerId)) {
+      const uid = String(member.id);
+      if (found.room.blockedUserIds.includes(uid)) {
+        await member.voice.disconnect('TempVoice: người bị chặn vào phòng chờ').catch(() => {});
+        return;
+      }
       const mainChannel = guild.channels.cache.get(found.roomId)
         || await guild.channels.fetch(found.roomId).catch(() => null);
+      if (found.room.trustedUserIds.includes(uid) && mainChannel) {
+        await member.voice.setChannel(mainChannel, 'TempVoice: người tin cậy tự động vào phòng').catch(() => {});
+        return;
+      }
       await notifyWaitingRoomArrival(member, found.room, mainChannel);
     }
   }
@@ -565,27 +688,42 @@ export async function handleTempVoiceChannelDelete(channel) {
 // 15 Room Action Methods
 // ========================
 
-export async function renameRoom(channel, room, newName) {
-  const clean = sanitizeRoomText(newName, 100);
-  if (!clean) return { ok: false, message: '❌ Tên phòng không hợp lệ.' };
+export async function renameRoom(channel, room, newName, config = null) {
+  const checked = validateAndCleanRoomName(newName, { extraToxicCheck: isToxicRoomName });
+  if (!checked.ok) return { ok: false, message: `❌ ${checked.reason}` };
 
-  const lastAt = renameCooldowns.get(channel.id) || 0;
-  const remaining = Math.ceil((RENAME_COOLDOWN_MS - (Date.now() - lastAt)) / 1000);
-  if (remaining > 0) {
-    return { ok: false, message: `⏳ Vui lòng chờ **${remaining}s** nữa trước khi đổi tên phòng (giới hạn Discord).` };
+  const win = checkRenameWindow(renameHistory.get(channel.id) || [], Date.now());
+  if (!win.allowed) {
+    const mins = Math.floor(win.retryAfterSeconds / 60);
+    const secs = win.retryAfterSeconds % 60;
+    const waitText = mins > 0
+      ? (secs > 0 ? `${mins} phút ${secs} giây` : `${mins} phút`)
+      : `${secs} giây`;
+    return {
+      ok: false,
+      message: `⏳ Giới hạn Discord: chỉ đổi tên tối đa 2 lần / 10 phút. Vui lòng thử lại sau **${waitText}**.`,
+    };
   }
 
-  await channel.setName(clean, `TempVoice rename by ${room.ownerId}`);
-  renameCooldowns.set(channel.id, Date.now());
-  return { ok: true, message: `✅ Đã đổi tên phòng thành **${clean}**.` };
+  await channel.setName(checked.name, `TempVoice rename by ${room.ownerId}`);
+  renameHistory.set(channel.id, win.nextHistory);
+
+  const cfg = config || (room.guildId ? await getGuildVoiceConfig(room.guildId) : null);
+  if (cfg) {
+    upsertUserPref(cfg, room.ownerId, { lastName: checked.name });
+    await persistState();
+  }
+  return { ok: true, message: `✅ Đã đổi tên phòng thành **${checked.name}**.` };
 }
 
-export async function setRoomLimit(channel, room, rawLimit) {
+export async function setRoomLimit(channel, room, rawLimit, config = null) {
   const parsed = parseRoomLimit(rawLimit);
   if (!parsed.ok) return { ok: false, message: `❌ ${parsed.error}` };
 
   await channel.setUserLimit(parsed.value, `TempVoice limit by ${room.ownerId}`);
   room.userLimit = parsed.value;
+  const cfg = config || (room.guildId ? await getGuildVoiceConfig(room.guildId) : null);
+  if (cfg) upsertUserPref(cfg, room.ownerId, { lastLimit: parsed.value });
   await persistState();
   return {
     ok: true,
@@ -593,6 +731,41 @@ export async function setRoomLimit(channel, room, rawLimit) {
       ? '✅ Đã đặt giới hạn: **Không giới hạn**.'
       : `✅ Đã đặt giới hạn phòng: **${parsed.value} người**.`,
   };
+}
+
+export async function setRoomBitrate(channel, room, rawKbps, config = null) {
+  const kbps = Number.parseInt(String(rawKbps), 10);
+  if (!Number.isFinite(kbps) || kbps < 8 || kbps > 384) {
+    return { ok: false, message: '❌ Bitrate phải nằm trong khoảng **8–384 kbps**.' };
+  }
+  const maxBitrate = channel.guild?.maximumBitrate || 96000;
+  const targetBitrate = Math.max(8000, Math.min(kbps * 1000, maxBitrate));
+  const appliedKbps = Math.round(targetBitrate / 1000);
+
+  await channel.setBitrate(targetBitrate, `TempVoice bitrate by ${room.ownerId}`);
+  room.bitrate = targetBitrate;
+  const cfg = config || (room.guildId ? await getGuildVoiceConfig(room.guildId) : null);
+  if (cfg) upsertUserPref(cfg, room.ownerId, { lastBitrate: appliedKbps });
+  await persistState();
+
+  if (appliedKbps < kbps) {
+    return {
+      ok: true,
+      message: `✅ Đã đặt chất lượng âm thanh **${appliedKbps} kbps** (giới hạn tối đa hiện tại của server là ${appliedKbps} kbps).`,
+    };
+  }
+  return { ok: true, message: `✅ Đã đặt chất lượng âm thanh **${appliedKbps} kbps**.` };
+}
+
+export async function resetUserPrefs(guildId, userId) {
+  const cfg = await getGuildVoiceConfig(guildId);
+  const uid = String(userId || '');
+  if (cfg.userPrefs?.[uid]) {
+    delete cfg.userPrefs[uid];
+    await persistState();
+    return { ok: true, message: '✅ Đã xóa toàn bộ cài đặt ghi nhớ cá nhân TempVoice của bạn. Lần tạo phòng tới sẽ dùng mặc định.' };
+  }
+  return { ok: true, message: 'ℹ️ Bạn chưa có cài đặt ghi nhớ cá nhân nào để đặt lại.' };
 }
 
 export async function applyPrivacyMode(channel, room, mode) {
@@ -672,8 +845,8 @@ export async function toggleWaitingRoom(channel, room, config) {
   if (botId) {
     ensureOverwrite(overwrites, botId, 1, PermissionFlagsBits.ViewChannel | PermissionFlagsBits.Connect | PermissionFlagsBits.ManageChannels | PermissionFlagsBits.MoveMembers, 0n);
   }
-  // Ensure owner can see/join/speak in waiting room
-  ensureOverwrite(overwrites, room.ownerId, 1, PermissionFlagsBits.ViewChannel | PermissionFlagsBits.Connect | PermissionFlagsBits.Speak | PermissionFlagsBits.MoveMembers, 0n);
+  // Ensure owner can see/join/speak in waiting room (no MoveMembers grant)
+  ensureOverwrite(overwrites, room.ownerId, 1, PermissionFlagsBits.ViewChannel | PermissionFlagsBits.Connect | PermissionFlagsBits.Speak, 0n);
 
   const waitName = sanitizeRoomText(`⏳ Chờ • ${channel.name.replace(/^🔊\s*/, '')}`, 100) || '⏳ Phòng chờ';
   const waitChannel = await guild.channels.create({
@@ -743,7 +916,7 @@ export async function openOrCreatePrivateChat(channel, room, config) {
   };
 }
 
-export async function trustUsers(channel, room, userIds) {
+export async function trustUsers(channel, room, userIds, config = null) {
   const added = [];
   for (const uid of userIds) {
     const id = String(uid);
@@ -758,12 +931,19 @@ export async function trustUsers(channel, room, userIds) {
     }, { type: 1, reason: 'TempVoice: trust user' }).catch(() => {});
     added.push(id);
   }
+  const cfg = config || (room.guildId ? await getGuildVoiceConfig(room.guildId) : null);
+  if (cfg) {
+    upsertUserPref(cfg, room.ownerId, {
+      trustedUserIds: room.trustedUserIds,
+      blockedUserIds: room.blockedUserIds,
+    });
+  }
   await persistState();
   if (!added.length) return { ok: false, message: 'ℹ️ Không có người dùng hợp lệ để thêm vào danh sách Tin cậy.' };
   return { ok: true, message: `🤝 Đã thêm vào danh sách Tin cậy: ${added.map((id) => `<@${id}>`).join(', ')}.` };
 }
 
-export async function untrustUsers(channel, room, userIds) {
+export async function untrustUsers(channel, room, userIds, config = null) {
   const removed = [];
   for (const uid of userIds) {
     const id = String(uid);
@@ -771,6 +951,10 @@ export async function untrustUsers(channel, room, userIds) {
     room.trustedUserIds = room.trustedUserIds.filter((x) => x !== id);
     await channel.permissionOverwrites.delete(id, 'TempVoice: untrust user').catch(() => {});
     removed.push(id);
+  }
+  const cfg = config || (room.guildId ? await getGuildVoiceConfig(room.guildId) : null);
+  if (cfg) {
+    upsertUserPref(cfg, room.ownerId, { trustedUserIds: room.trustedUserIds });
   }
   await persistState();
   if (!removed.length) return { ok: false, message: 'ℹ️ Không tìm thấy người dùng nào trong danh sách Tin cậy.' };
@@ -821,23 +1005,35 @@ export async function kickMember(channel, room, targetUserId) {
   if (id === room.ownerId) return { ok: false, message: '❌ Không thể đuổi chủ phòng.' };
   const target = channel.members.get(id);
   if (!target) return { ok: false, message: 'ℹ️ Thành viên này hiện không ở trong phòng.' };
+  if (isProtectedFromRoomModeration(target)) {
+    return { ok: false, message: '🛡️ Không thể đuổi Staff hoặc Bot khỏi phòng Voice.' };
+  }
   await target.voice.disconnect(`TempVoice kick by ${room.ownerId}`);
   return { ok: true, message: `👢 Đã đuổi <@${id}> khỏi phòng.` };
 }
 
-export async function setRoomRegion(channel, room, regionValue) {
+export async function setRoomRegion(channel, room, regionValue, config = null) {
   const meta = getRegionMeta(regionValue);
   await channel.setRTCRegion(meta.rtcRegion, `TempVoice region: ${meta.value}`);
   room.region = meta.value;
+  const cfg = config || (room.guildId ? await getGuildVoiceConfig(room.guildId) : null);
+  if (cfg) upsertUserPref(cfg, room.ownerId, { lastRegion: meta.value });
   await persistState();
   return { ok: true, message: `🌐 Đã chuyển vùng máy chủ Voice sang ${meta.emoji} **${meta.label}**.` };
 }
 
-export async function blockUsers(channel, room, userIds) {
+export async function blockUsers(channel, room, userIds, config = null) {
   const blocked = [];
+  const protectedIds = [];
   for (const uid of userIds) {
     const id = String(uid);
     if (!id || id === room.ownerId) continue;
+    const member = channel.guild.members.cache.get(id)
+      || await channel.guild.members.fetch(id).catch(() => null);
+    if (member && isProtectedFromRoomModeration(member)) {
+      protectedIds.push(id);
+      continue;
+    }
     room.trustedUserIds = room.trustedUserIds.filter((x) => x !== id);
     if (!room.blockedUserIds.includes(id)) room.blockedUserIds.push(id);
     await channel.permissionOverwrites.edit(id, {
@@ -851,12 +1047,27 @@ export async function blockUsers(channel, room, userIds) {
     }
     blocked.push(id);
   }
+  const cfg = config || (room.guildId ? await getGuildVoiceConfig(room.guildId) : null);
+  if (cfg) {
+    upsertUserPref(cfg, room.ownerId, {
+      trustedUserIds: room.trustedUserIds,
+      blockedUserIds: room.blockedUserIds,
+    });
+  }
   await persistState();
-  if (!blocked.length) return { ok: false, message: 'ℹ️ Không có người dùng hợp lệ để chặn.' };
-  return { ok: true, message: `⛔ Đã chặn và ngắt kết nối (nếu đang trong phòng): ${blocked.map((id) => `<@${id}>`).join(', ')}.` };
+
+  const parts = [];
+  if (blocked.length) {
+    parts.push(`⛔ Đã chặn và ngắt kết nối (nếu đang trong phòng): ${blocked.map((id) => `<@${id}>`).join(', ')}.`);
+  }
+  if (protectedIds.length) {
+    parts.push(`🛡️ Đã bỏ qua Staff/Bot được bảo vệ: ${protectedIds.map((id) => `<@${id}>`).join(', ')}.`);
+  }
+  if (!parts.length) return { ok: false, message: 'ℹ️ Không có người dùng hợp lệ để chặn.' };
+  return { ok: blocked.length > 0, message: parts.join('\n') };
 }
 
-export async function unblockUsers(channel, room, userIds) {
+export async function unblockUsers(channel, room, userIds, config = null) {
   const unblocked = [];
   for (const uid of userIds) {
     const id = String(uid);
@@ -864,6 +1075,10 @@ export async function unblockUsers(channel, room, userIds) {
     room.blockedUserIds = room.blockedUserIds.filter((x) => x !== id);
     await channel.permissionOverwrites.delete(id, 'TempVoice: unblock user').catch(() => {});
     unblocked.push(id);
+  }
+  const cfg = config || (room.guildId ? await getGuildVoiceConfig(room.guildId) : null);
+  if (cfg) {
+    upsertUserPref(cfg, room.ownerId, { blockedUserIds: room.blockedUserIds });
   }
   await persistState();
   if (!unblocked.length) return { ok: false, message: 'ℹ️ Không tìm thấy người dùng nào trong danh sách Chặn.' };
@@ -880,16 +1095,15 @@ export async function claimRoom(channel, room, claimantMember) {
   }
   const oldOwnerId = room.ownerId;
   room.ownerId = String(claimantMember.id);
-  await channel.permissionOverwrites.edit(claimantMember.id, {
-    ViewChannel: true,
-    Connect: true,
-    Speak: true,
-    Stream: true,
-    SendMessages: true,
-    MoveMembers: true,
-    MuteMembers: true,
-    DeafenMembers: true,
-  }, { type: 1, reason: 'TempVoice: claim ownership' });
+  ownerLeftNotified.delete(channel.id);
+
+  await channel.permissionOverwrites.edit(claimantMember.id, { ...OWNER_VOICE_ALLOW_OBJ }, {
+    type: 1,
+    reason: 'TempVoice: claim ownership',
+  });
+  if (oldOwnerId && !room.trustedUserIds.includes(String(oldOwnerId))) {
+    await channel.permissionOverwrites.delete(oldOwnerId, 'TempVoice: old owner after claim').catch(() => {});
+  }
   await persistState();
   return { ok: true, message: `👑 Bạn đã nhận quyền chủ phòng từ <@${oldOwnerId}>!` };
 }
@@ -905,16 +1119,12 @@ export async function transferRoom(channel, room, newOwnerId) {
 
   const oldOwnerId = room.ownerId;
   room.ownerId = id;
-  await channel.permissionOverwrites.edit(id, {
-    ViewChannel: true,
-    Connect: true,
-    Speak: true,
-    Stream: true,
-    SendMessages: true,
-    MoveMembers: true,
-    MuteMembers: true,
-    DeafenMembers: true,
-  }, { type: 1, reason: 'TempVoice: transfer ownership' });
+  ownerLeftNotified.delete(channel.id);
+
+  await channel.permissionOverwrites.edit(id, { ...OWNER_VOICE_ALLOW_OBJ }, {
+    type: 1,
+    reason: 'TempVoice: transfer ownership',
+  });
   await channel.permissionOverwrites.delete(oldOwnerId, 'TempVoice: old owner after transfer').catch(() => {});
   await persistState();
   return { ok: true, message: `🔁 Đã chuyển quyền chủ phòng cho <@${id}>!` };

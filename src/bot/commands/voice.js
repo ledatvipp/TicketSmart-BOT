@@ -1,6 +1,6 @@
 // ========================
 // Slash Command: /voice
-// Quản lý phòng Voice tạm thời (TempVoice-compatible, 21 subcommands)
+// Quản lý phòng Voice tạm thời (TempVoice-compatible, 23 subcommands)
 // ========================
 
 import {
@@ -8,6 +8,7 @@ import {
   SlashCommandBuilder,
 } from 'discord.js';
 import {
+  TEMPVOICE_BITRATES,
   TEMPVOICE_REGIONS,
 } from '../services/tempVoiceCore.js';
 import {
@@ -24,6 +25,8 @@ import {
   kickMember,
   openOrCreatePrivateChat,
   renameRoom,
+  resetUserPrefs,
+  setRoomBitrate,
   setRoomLimit,
   setRoomRegion,
   toggleWaitingRoom,
@@ -85,6 +88,14 @@ export const data = new SlashCommandBuilder()
           .addChoices(...TEMPVOICE_REGIONS.map((r) => ({ name: `${r.emoji} ${r.label}`, value: r.value }))),
       ),
   )
+  .addSubcommand((sc) =>
+    sc.setName('bitrate').setDescription('Chỉnh chất lượng âm thanh phòng Voice (kbps)')
+      .addIntegerOption((o) =>
+        o.setName('kbps').setDescription('Mức bitrate mong muốn').setRequired(true)
+          .addChoices(...TEMPVOICE_BITRATES.map((b) => ({ name: b.label, value: b.kbps }))),
+      ),
+  )
+  .addSubcommand((sc) => sc.setName('reset').setDescription('Đặt lại cài đặt ghi nhớ cá nhân TempVoice của bạn'))
   .addSubcommand((sc) => sc.setName('claim').setDescription('Nhận quyền chủ phòng khi chủ cũ đã rời'))
   .addSubcommand((sc) =>
     sc.setName('transfer').setDescription('Chuyển quyền chủ phòng cho thành viên đang trong phòng')
@@ -180,6 +191,12 @@ export async function execute(interaction) {
       });
     }
 
+    // User preference command (works outside voice channel)
+    if (sub === 'reset') {
+      const res = await resetUserPrefs(interaction.guildId, interaction.user.id);
+      return interaction.editReply({ content: res.message, allowedMentions: { parse: [] } });
+    }
+
     // Room-member commands
     const ctx = await findMemberTempRoom(interaction.member);
     if (!ctx) {
@@ -207,10 +224,13 @@ export async function execute(interaction) {
     let res;
     switch (sub) {
       case 'name':
-        res = await renameRoom(ctx.channel, ctx.room, interaction.options.getString('ten', true));
+        res = await renameRoom(ctx.channel, ctx.room, interaction.options.getString('ten', true), ctx.config);
         break;
       case 'limit':
-        res = await setRoomLimit(ctx.channel, ctx.room, interaction.options.getInteger('so_luong', true));
+        res = await setRoomLimit(ctx.channel, ctx.room, interaction.options.getInteger('so_luong', true), ctx.config);
+        break;
+      case 'bitrate':
+        res = await setRoomBitrate(ctx.channel, ctx.room, interaction.options.getInteger('kbps', true), ctx.config);
         break;
       case 'lock':
         res = await applyPrivacyMode(ctx.channel, ctx.room, 'lock');
@@ -231,16 +251,16 @@ export async function execute(interaction) {
         res = await openOrCreatePrivateChat(ctx.channel, ctx.room, ctx.config);
         break;
       case 'trust':
-        res = await trustUsers(ctx.channel, ctx.room, [interaction.options.getUser('nguoi_dung', true).id]);
+        res = await trustUsers(ctx.channel, ctx.room, [interaction.options.getUser('nguoi_dung', true).id], ctx.config);
         break;
       case 'untrust':
-        res = await untrustUsers(ctx.channel, ctx.room, [interaction.options.getUser('nguoi_dung', true).id]);
+        res = await untrustUsers(ctx.channel, ctx.room, [interaction.options.getUser('nguoi_dung', true).id], ctx.config);
         break;
       case 'block':
-        res = await blockUsers(ctx.channel, ctx.room, [interaction.options.getUser('nguoi_dung', true).id]);
+        res = await blockUsers(ctx.channel, ctx.room, [interaction.options.getUser('nguoi_dung', true).id], ctx.config);
         break;
       case 'unblock':
-        res = await unblockUsers(ctx.channel, ctx.room, [interaction.options.getUser('nguoi_dung', true).id]);
+        res = await unblockUsers(ctx.channel, ctx.room, [interaction.options.getUser('nguoi_dung', true).id], ctx.config);
         break;
       case 'kick':
         res = await kickMember(ctx.channel, ctx.room, interaction.options.getUser('nguoi_dung', true).id);
@@ -249,7 +269,7 @@ export async function execute(interaction) {
         res = await inviteUsers(ctx.channel, ctx.room, [interaction.options.getUser('nguoi_dung', true).id], interaction.member);
         break;
       case 'region':
-        res = await setRoomRegion(ctx.channel, ctx.room, interaction.options.getString('vung', true));
+        res = await setRoomRegion(ctx.channel, ctx.room, interaction.options.getString('vung', true), ctx.config);
         break;
       case 'transfer':
         res = await transferRoom(ctx.channel, ctx.room, interaction.options.getUser('nguoi_dung', true).id);

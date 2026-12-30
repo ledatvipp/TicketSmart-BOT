@@ -14,6 +14,7 @@ import {
   getGuildVoiceConfig,
   handleTempVoiceChannelDelete,
   inviteUsers,
+  isProtectedFromRoomModeration,
   kickMember,
   openOrCreatePrivateChat,
   rejectWaitingMember,
@@ -32,6 +33,7 @@ import {
   buildPrivacySelectPayload,
   buildRegionSelectPayload,
   buildRenameModal,
+  buildRoomInfoEmbed,
   buildUserActionPickerPayload,
 } from '../ui/tempVoice-presentation.js';
 import logger from '../utils/logger.js';
@@ -76,6 +78,13 @@ async function resolveUserLabels(guild, userIds) {
 }
 
 async function handleMainButton(interaction, action) {
+  if (action === 'info') {
+    const ctx = await resolveOwnedRoom(interaction, { allowNonOwner: true });
+    if (!ctx) return true;
+    await replyEphemeral(interaction, { embeds: [buildRoomInfoEmbed(ctx.channel, ctx.room)] });
+    return true;
+  }
+
   if (action === 'claim') {
     const ctx = await resolveOwnedRoom(interaction, { allowNonOwner: true });
     if (!ctx) return true;
@@ -104,6 +113,13 @@ async function handleMainButton(interaction, action) {
   if (!ctx) return true;
 
   switch (action) {
+    case 'quick_lock': {
+      await interaction.deferReply({ ephemeral: true });
+      const nextMode = ctx.room.locked ? 'unlock' : 'lock';
+      const res = await applyPrivacyMode(ctx.channel, ctx.room, nextMode);
+      await replyEphemeral(interaction, res.message);
+      return true;
+    }
     case 'privacy':
       await replyEphemeral(interaction, buildPrivacySelectPayload(ctx.room));
       return true;
@@ -160,7 +176,7 @@ async function handleMainButton(interaction, action) {
       return true;
     case 'kick': {
       const members = [...ctx.channel.members.values()]
-        .filter((m) => !m.user?.bot && m.id !== ctx.room.ownerId)
+        .filter((m) => !m.user?.bot && m.id !== ctx.room.ownerId && !isProtectedFromRoomModeration(m))
         .map((m) => ({
           id: m.id,
           label: m.displayName || m.user?.globalName || m.user?.username || m.id,
@@ -304,13 +320,13 @@ export async function handleTempVoiceInteraction(interaction) {
       await interaction.deferReply({ ephemeral: true });
       if (customId === 'tempvoice_modal:name') {
         const name = interaction.fields.getTextInputValue('room_name');
-        const res = await renameRoom(ctx.channel, ctx.room, name);
+        const res = await renameRoom(ctx.channel, ctx.room, name, ctx.config);
         await replyEphemeral(interaction, res.message);
         return true;
       }
       if (customId === 'tempvoice_modal:limit') {
         const raw = interaction.fields.getTextInputValue('room_limit');
-        const res = await setRoomLimit(ctx.channel, ctx.room, raw);
+        const res = await setRoomLimit(ctx.channel, ctx.room, raw, ctx.config);
         await replyEphemeral(interaction, res.message);
         return true;
       }
@@ -324,11 +340,11 @@ export async function handleTempVoiceInteraction(interaction) {
       const userIds = interaction.values || [];
       let res;
       if (customId === 'tempvoice_user:trust') {
-        res = await trustUsers(ctx.channel, ctx.room, userIds);
+        res = await trustUsers(ctx.channel, ctx.room, userIds, ctx.config);
       } else if (customId === 'tempvoice_user:invite') {
         res = await inviteUsers(ctx.channel, ctx.room, userIds, interaction.member);
       } else if (customId === 'tempvoice_user:block') {
-        res = await blockUsers(ctx.channel, ctx.room, userIds);
+        res = await blockUsers(ctx.channel, ctx.room, userIds, ctx.config);
       } else {
         res = { message: '❌ Hành động không hợp lệ.' };
       }
@@ -350,11 +366,11 @@ export async function handleTempVoiceInteraction(interaction) {
       if (customId === 'tempvoice_select:privacy') {
         res = await applyPrivacyMode(ctx.channel, ctx.room, values[0]);
       } else if (customId === 'tempvoice_select:region') {
-        res = await setRoomRegion(ctx.channel, ctx.room, values[0]);
+        res = await setRoomRegion(ctx.channel, ctx.room, values[0], ctx.config);
       } else if (customId === 'tempvoice_select:untrust') {
-        res = await untrustUsers(ctx.channel, ctx.room, values);
+        res = await untrustUsers(ctx.channel, ctx.room, values, ctx.config);
       } else if (customId === 'tempvoice_select:unblock') {
-        res = await unblockUsers(ctx.channel, ctx.room, values);
+        res = await unblockUsers(ctx.channel, ctx.room, values, ctx.config);
       } else if (customId === 'tempvoice_select:kick') {
         res = await kickMember(ctx.channel, ctx.room, values[0]);
       } else if (customId === 'tempvoice_select:transfer') {

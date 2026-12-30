@@ -11,8 +11,20 @@ export const DEFAULT_TEMPVOICE_CATEGORY_ID =
   process.env.TEMPVOICE_CATEGORY_ID || '1390342102163918960';
 export const DEFAULT_TEMPVOICE_CREATOR_NAME = '➕・Tạo Phòng';
 export const DEFAULT_TEMPVOICE_ROOM_TEMPLATE = '🔊 {user}';
+export const DEFAULT_TEMPVOICE_BITRATE = 96000;
+export const MAX_TEMPVOICE_USER_PREFS = 500;
+export const RENAME_WINDOW_LIMIT = 2;
+export const RENAME_WINDOW_MS = 600_000;
 export const DEFAULT_TEMPVOICE_STATE_PATH =
   process.env.TEMPVOICE_STATE_PATH || resolve(process.cwd(), 'uploads', 'tempvoice-state.json');
+
+export const TEMPVOICE_BITRATES = Object.freeze([
+  { kbps: 64, label: '64 kbps (Tiêu chuẩn)' },
+  { kbps: 96, label: '96 kbps (Mặc định - Rõ nét)' },
+  { kbps: 128, label: '128 kbps (Chất lượng cao - Boost Lv1)' },
+  { kbps: 256, label: '256 kbps (Rất cao - Boost Lv2)' },
+  { kbps: 384, label: '384 kbps (Tối đa - Boost Lv3)' },
+]);
 
 // Discord permission bitfields (as BigInt)
 export const PERM_BITS = Object.freeze({
@@ -96,6 +108,128 @@ export function formatRoomName(template, memberName) {
   return sanitizeRoomText(rendered, 100) || `🔊 ${safeMember}`.slice(0, 100);
 }
 
+const ROOM_LINK_RE =
+  /(?:https?:\/\/|www\.[a-z0-9-]+\.[a-z]{2,}|(?:discord\.gg|discord(?:app)?\.com\/invite)\/[a-z0-9_-]+)/i;
+
+const ROOM_TOXIC_COMPOUND_RE =
+  /(?:cailon|conlon|vailon|nhulon|matlon|ngulon|xaolon|concac|caicac|vaicac|nhucac|cacut|cuccut|ancut|ditme|djtme|dditme|ditconme|dumamay|occho|sucvat|motherfuck|nigger|nigga)/i;
+
+const ROOM_TOXIC_BOUNDARY_RE =
+  /(?:^|[^\p{L}\p{N}])(?:chode|condi|conpho|fuck|bitch|porn|địt|đụ|đéo|cặc|lồn|buồi|óc\s*chó|súc\s*vật|chó\s*đẻ|con\s*đĩ|con\s*phò|đĩ\s*mẹ)(?=$|[^\p{L}\p{N}])/iu;
+
+function foldAsciiSimple(raw = '') {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase();
+}
+
+export function validateAndCleanRoomName(rawName, { extraToxicCheck } = {}) {
+  const clean = sanitizeRoomText(rawName, 100);
+  if (!clean) {
+    return { ok: false, name: '', reason: 'Tên phòng không được để trống.' };
+  }
+
+  if (ROOM_LINK_RE.test(clean)) {
+    return { ok: false, name: '', reason: 'Tên phòng không được chứa đường dẫn hoặc link mời Discord.' };
+  }
+
+  const folded = foldAsciiSimple(clean);
+  const compact = folded.replace(/[^a-z0-9]/g, '');
+
+  const isToxic =
+    ROOM_TOXIC_COMPOUND_RE.test(compact)
+    || ROOM_TOXIC_BOUNDARY_RE.test(clean)
+    || ROOM_TOXIC_BOUNDARY_RE.test(folded)
+    || (typeof extraToxicCheck === 'function' && Boolean(extraToxicCheck(clean)));
+
+  if (isToxic) {
+    return { ok: false, name: '', reason: 'Tên phòng chứa từ ngữ không phù hợp. Vui lòng chọn tên khác.' };
+  }
+
+  return { ok: true, name: clean, reason: null };
+}
+
+export function buildSafeDefaultRoomName(template, memberName, userId = '', { extraToxicCheck } = {}) {
+  const candidate = formatRoomName(template, memberName);
+  const checked = validateAndCleanRoomName(candidate, { extraToxicCheck });
+  if (checked.ok) return checked.name;
+  const suffix = String(userId || '').slice(-4) || 'Voice';
+  return `🔊 Phòng #${suffix}`;
+}
+
+export function checkRenameWindow(
+  timestamps = [],
+  now = Date.now(),
+  limit = RENAME_WINDOW_LIMIT,
+  windowMs = RENAME_WINDOW_MS,
+) {
+  const recent = (Array.isArray(timestamps) ? timestamps : [])
+    .filter((ts) => Number.isFinite(ts) && ts <= now && now - ts < windowMs)
+    .sort((a, b) => a - b);
+
+  if (recent.length >= limit) {
+    const oldest = recent[0];
+    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    return { allowed: false, retryAfterSeconds, nextHistory: recent };
+  }
+
+  return { allowed: true, retryAfterSeconds: 0, nextHistory: [...recent, now] };
+}
+
+function normalizeUserPref(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const lastName = src.lastName ? sanitizeRoomText(src.lastName, 100) || null : null;
+  const lastLimit = Number.isInteger(src.lastLimit) ? Math.max(0, Math.min(99, src.lastLimit)) : null;
+  const lastRegion = src.lastRegion ? String(src.lastRegion).toLowerCase() : null;
+  const lastBitrate = Number.isInteger(src.lastBitrate) ? Math.max(8, Math.min(384, src.lastBitrate)) : null;
+  const trustedUserIds = Array.isArray(src.trustedUserIds)
+    ? [...new Set(src.trustedUserIds.map(String).filter(Boolean))].slice(0, 25)
+    : [];
+  const blockedUserIds = Array.isArray(src.blockedUserIds)
+    ? [...new Set(src.blockedUserIds.map(String).filter(Boolean))].slice(0, 25)
+    : [];
+  return {
+    lastName,
+    lastLimit,
+    lastRegion,
+    lastBitrate,
+    trustedUserIds,
+    blockedUserIds,
+    updatedAt: Number(src.updatedAt) || 0,
+  };
+}
+
+function pruneUserPrefs(userPrefs, maxEntries = MAX_TEMPVOICE_USER_PREFS) {
+  const entries = Object.entries(userPrefs || {});
+  if (entries.length <= maxEntries) return userPrefs;
+  entries.sort((a, b) => (Number(b[1]?.updatedAt) || 0) - (Number(a[1]?.updatedAt) || 0));
+  const kept = {};
+  for (const [uid, pref] of entries.slice(0, maxEntries)) {
+    kept[uid] = pref;
+  }
+  return kept;
+}
+
+export function upsertUserPref(config, userId, patch = {}, now = Date.now()) {
+  if (!config || !userId) return null;
+  if (!config.userPrefs || typeof config.userPrefs !== 'object') {
+    config.userPrefs = {};
+  }
+  const uid = String(userId);
+  const current = normalizeUserPref(config.userPrefs[uid]);
+  const next = normalizeUserPref({
+    ...current,
+    ...patch,
+    updatedAt: now,
+  });
+  config.userPrefs[uid] = next;
+  config.userPrefs = pruneUserPrefs(config.userPrefs, MAX_TEMPVOICE_USER_PREFS);
+  return next;
+}
+
 export function parseRoomLimit(raw) {
   const text = String(raw ?? '').trim();
   if (!text) return { ok: false, value: null, error: 'Vui lòng nhập số từ 0 đến 99 (0 = không giới hạn).' };
@@ -126,6 +260,7 @@ export function normalizeGuildVoiceConfig(raw = {}, guildId = '') {
         chatClosed: Boolean(room.chatClosed),
         waitingEnabled: Boolean(room.waitingEnabled),
         userLimit: Number.isInteger(room.userLimit) ? Math.max(0, Math.min(99, room.userLimit)) : 0,
+        bitrate: Number.isInteger(room.bitrate) ? Math.max(8000, Math.min(384000, room.bitrate)) : DEFAULT_TEMPVOICE_BITRATE,
         region: room.region ? String(room.region) : 'auto',
         trustedUserIds: Array.isArray(room.trustedUserIds) ? [...new Set(room.trustedUserIds.map(String))] : [],
         blockedUserIds: Array.isArray(room.blockedUserIds) ? [...new Set(room.blockedUserIds.map(String))] : [],
@@ -133,6 +268,15 @@ export function normalizeGuildVoiceConfig(raw = {}, guildId = '') {
         createdAt: Number(room.createdAt) || Date.now(),
       };
     }
+  }
+
+  let userPrefs = {};
+  if (src.userPrefs && typeof src.userPrefs === 'object') {
+    for (const [uid, pref] of Object.entries(src.userPrefs)) {
+      if (!pref || typeof pref !== 'object') continue;
+      userPrefs[String(uid)] = normalizeUserPref(pref);
+    }
+    userPrefs = pruneUserPrefs(userPrefs, MAX_TEMPVOICE_USER_PREFS);
   }
 
   return {
@@ -145,8 +289,9 @@ export function normalizeGuildVoiceConfig(raw = {}, guildId = '') {
     creatorChannelName: sanitizeRoomText(src.creatorChannelName || DEFAULT_TEMPVOICE_CREATOR_NAME, 100) || DEFAULT_TEMPVOICE_CREATOR_NAME,
     defaultRoomTemplate: sanitizeRoomText(src.defaultRoomTemplate || DEFAULT_TEMPVOICE_ROOM_TEMPLATE, 100) || DEFAULT_TEMPVOICE_ROOM_TEMPLATE,
     defaultUserLimit: Number.isInteger(src.defaultUserLimit) ? Math.max(0, Math.min(99, src.defaultUserLimit)) : 0,
-    defaultBitrate: Number.isInteger(src.defaultBitrate) ? Math.max(8000, Math.min(384000, src.defaultBitrate)) : 64000,
+    defaultBitrate: Number.isInteger(src.defaultBitrate) ? Math.max(8000, Math.min(384000, src.defaultBitrate)) : DEFAULT_TEMPVOICE_BITRATE,
     rooms,
+    userPrefs,
   };
 }
 

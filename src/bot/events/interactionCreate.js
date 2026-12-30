@@ -188,11 +188,12 @@ async function handleSelectMenu(interaction) {
     case customId.startsWith('ticket_type_preselect:'):
       await handleTicketTypePreselect(interaction);
       break;
-    // Handled by dedicated listeners (changelog, meeting, control, faq)
+    // Handled by dedicated listeners (changelog, meeting, control, faq, tempvoice)
     case customId.startsWith('changelog_'):
     case customId.startsWith('meeting_'):
     case customId.startsWith('control_'):
     case customId.startsWith('faq_'):
+    case customId.startsWith('tempvoice_'):
       return;
     default:
       logger.warn(`Unknown select menu: ${customId}`);
@@ -302,12 +303,13 @@ async function handleButton(interaction) {
           await handleCommunityInteraction(interaction);
           return;
         }
-        // Handled by dedicated listeners (meeting, changelog, control, faq)
+        // Handled by dedicated listeners (meeting, changelog, control, faq, tempvoice)
         if (
           customId.startsWith('meeting_') ||
           customId.startsWith('changelog_') ||
           customId.startsWith('control_') ||
-          customId.startsWith('faq_')
+          customId.startsWith('faq_') ||
+          customId.startsWith('tempvoice_')
         ) {
           return;
         }

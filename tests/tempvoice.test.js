@@ -4,18 +4,25 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  DEFAULT_TEMPVOICE_BITRATE,
   DEFAULT_TEMPVOICE_CATEGORY_ID,
   DEFAULT_TEMPVOICE_INTERFACE_CHANNEL_ID,
+  MAX_TEMPVOICE_USER_PREFS,
   PERM_BITS,
   TEMPVOICE_ACTIONS,
+  TEMPVOICE_BITRATES,
   TEMPVOICE_PRIVACY_OPTIONS,
   TEMPVOICE_REGIONS,
+  buildSafeDefaultRoomName,
+  checkRenameWindow,
   computePrivacyPatch,
   createStateStore,
   detectBaseMemberRoleIds,
   formatRoomName,
   normalizeGuildVoiceConfig,
   parseRoomLimit,
+  upsertUserPref,
+  validateAndCleanRoomName,
 } from '../src/bot/services/tempVoiceCore.js';
 
 const GUILD_ID = '1390328557040828569';
@@ -157,4 +164,93 @@ test('createStateStore performs atomic save/load round-trip cleanly', async () =
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('validateAndCleanRoomName blocks toxic names, invite links, URLs and allows normal names', () => {
+  // Blocked
+  assert.equal(validateAndCleanRoomName('cocailonem').ok, false);
+  assert.equal(validateAndCleanRoomName('duracacut').ok, false);
+  assert.equal(validateAndCleanRoomName('Phòng địt mẹ').ok, false);
+  assert.equal(validateAndCleanRoomName('discord.gg/abc123').ok, false);
+  assert.equal(validateAndCleanRoomName('https://evil.com/phish').ok, false);
+  assert.equal(validateAndCleanRoomName('www.example.com').ok, false);
+  assert.equal(validateAndCleanRoomName('   ').ok, false);
+  assert.equal(validateAndCleanRoomName('ten_cam', { extraToxicCheck: (s) => s.includes('cam') }).ok, false);
+
+  // Allowed
+  assert.deepEqual(validateAndCleanRoomName('🔊 ZoneCluck'), { ok: true, name: '🔊 ZoneCluck', reason: null });
+  assert.equal(validateAndCleanRoomName('SkyFree Team 1').ok, true);
+  assert.equal(validateAndCleanRoomName('Đeo giáp đi farm').ok, true);
+  assert.equal(validateAndCleanRoomName('Đi ngủ sớm').ok, true);
+  assert.equal(validateAndCleanRoomName('MinhCut').ok, true);
+});
+
+test('buildSafeDefaultRoomName falls back cleanly for toxic display names', () => {
+  assert.equal(buildSafeDefaultRoomName('🔊 {user}', 'ZoneCluck', '1234567890'), '🔊 ZoneCluck');
+  assert.equal(buildSafeDefaultRoomName('🔊 {user}', 'cocailonem', '1234567890'), '🔊 Phòng #7890');
+  assert.equal(buildSafeDefaultRoomName('🔊 {user}', 'duracacut', '9999994321'), '🔊 Phòng #4321');
+});
+
+test('checkRenameWindow enforces Discord 2-per-10m sliding window', () => {
+  const t0 = 1_000_000;
+  const r1 = checkRenameWindow([], t0);
+  assert.equal(r1.allowed, true);
+  assert.deepEqual(r1.nextHistory, [t0]);
+
+  const r2 = checkRenameWindow(r1.nextHistory, t0 + 60_000);
+  assert.equal(r2.allowed, true);
+  assert.deepEqual(r2.nextHistory, [t0, t0 + 60_000]);
+
+  const r3 = checkRenameWindow(r2.nextHistory, t0 + 120_000);
+  assert.equal(r3.allowed, false);
+  assert.equal(r3.retryAfterSeconds, 480);
+
+  // After 10 minutes past t0, allowed again
+  const r4 = checkRenameWindow(r2.nextHistory, t0 + 600_000);
+  assert.equal(r4.allowed, true);
+  assert.deepEqual(r4.nextHistory, [t0 + 60_000, t0 + 600_000]);
+});
+
+test('userPrefs persists round-trip and enforces LRU cap of 500 users', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tempvoice-prefs-'));
+  try {
+    const file = join(dir, 'state.json');
+    const store = createStateStore(file);
+    const cfg = normalizeGuildVoiceConfig({}, GUILD_ID);
+
+    upsertUserPref(cfg, '100', {
+      lastName: '🔊 Chill Zone',
+      lastLimit: 6,
+      lastRegion: 'singapore',
+      lastBitrate: 128,
+      trustedUserIds: ['200', '200'],
+      blockedUserIds: ['300'],
+    }, 1000);
+
+    await store.save({ version: 1, guilds: { [GUILD_ID]: cfg } });
+    const reloaded = await store.load();
+    const pref = reloaded.guilds[GUILD_ID].userPrefs['100'];
+    assert.equal(pref.lastName, '🔊 Chill Zone');
+    assert.equal(pref.lastLimit, 6);
+    assert.equal(pref.lastRegion, 'singapore');
+    assert.equal(pref.lastBitrate, 128);
+    assert.deepEqual(pref.trustedUserIds, ['200']);
+    assert.deepEqual(pref.blockedUserIds, ['300']);
+
+    // Verify LRU cap
+    for (let i = 1; i <= MAX_TEMPVOICE_USER_PREFS + 15; i += 1) {
+      upsertUserPref(cfg, `u_${i}`, { lastLimit: i % 10 }, 2000 + i);
+    }
+    assert.equal(Object.keys(cfg.userPrefs).length, MAX_TEMPVOICE_USER_PREFS);
+    assert.equal(cfg.userPrefs['100'], undefined);
+    assert.equal(cfg.userPrefs['u_1'], undefined);
+    assert.ok(cfg.userPrefs[`u_${MAX_TEMPVOICE_USER_PREFS + 15}`]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('bitrate constants default to 96kbps with valid choices', () => {
+  assert.equal(DEFAULT_TEMPVOICE_BITRATE, 96000);
+  assert.deepEqual(TEMPVOICE_BITRATES.map((b) => b.kbps), [64, 96, 128, 256, 384]);
 });
